@@ -344,3 +344,70 @@ def fetch_website(url: str | None, *, timeout: float = 15.0, max_bytes: int = 2_
     except Exception as exc:
         elapsed = int((time.monotonic() - started) * 1000)
         return evidence("website", "source_error", "registry_linked_company_website", normalized, note=f"{type(exc).__name__}: {str(exc)[:180]}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
+
+
+def fetch_company_website(
+    profile: dict[str, Any],
+    *,
+    timeout: float = 10.0,
+    max_bytes: int = 2_000_000,
+    max_candidates: int = 5,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Discover and verify company website through prioritized candidate probing and reverse proof.
+
+    Candidates are evaluated in priority order:
+    1. Registry declared website
+    2. Registry official email domain (filtered for free/aggregator hosts)
+    3. Legal-name slug permutations (.no, .com)
+
+    Publication is gated strictly by reverse proof: exact org number or legal name
+    verified with independent registry address/phone/leader/email evidence.
+    """
+    from .discovery import generate_website_candidates
+    from .identity import apply_website_identity_gate
+
+    candidates = generate_website_candidates(profile, max_candidates=max_candidates)
+    if not candidates:
+        return evidence(
+            "website",
+            "not_found",
+            "company_website_discovery",
+            "https://data.brreg.no/enhetsregisteret/api/enheter",
+            note="No valid candidate websites generated from registry or legal name",
+        ), {"requests": 0, "bytes": 0, "latencies_ms": []}
+
+    total_metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
+    last_record: dict[str, Any] | None = None
+
+    for candidate in candidates:
+        candidate_url = candidate["url"]
+        source_tag = candidate["source"]
+        record, metrics = fetch_website(candidate_url, timeout=timeout, max_bytes=max_bytes)
+        total_metrics["requests"] += metrics["requests"]
+        total_metrics["bytes"] += metrics["bytes"]
+        total_metrics["latencies_ms"].extend(metrics["latencies_ms"])
+
+        if record.get("status") == "available":
+            # Evaluate identity gate and reverse proof
+            gated = apply_website_identity_gate(profile, record)
+            web_record = gated["website"]
+            if web_record.get("status") == "available":
+                # Successfully passed reverse proof!
+                web_record["source_class"] = f"verified_{source_tag}"
+                return web_record, total_metrics
+            else:
+                last_record = web_record
+        else:
+            last_record = record
+
+    # None of the candidates passed reverse proof
+    note = "No candidates verified by reverse proof"
+    if last_record and last_record.get("note"):
+        note = f"Reverse proof rejected candidate: {last_record['note']}"
+    return evidence(
+        "website",
+        "not_found",
+        "company_website_discovery",
+        candidates[0]["url"],
+        note=note,
+    ), total_metrics

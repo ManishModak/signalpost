@@ -11,9 +11,100 @@ from .website import normalize_homepage
 BLOCKED_DISCOVERY_HOSTS = {
     "proff.no", "purehelp.no", "1881.no", "gulesider.no", "firmalisten.no", "companywall.no",
     "firmadatabasen.no", "sokfirma.no", "yra.no", "northdata.com", "nor47business.com",
+    "gobb.no", "usbl.no", "obos.no", "vestbo.no", "bonord.no", "bbl.no", "styrerommet.net",
+    "styrerommet.no", "nobbl.no", "krogsveen.no", "eiendomsmegler1.no", "dnbeiendom.no",
     "linkedin.com", "facebook.com", "instagram.com", "x.com", "twitter.com", "youtube.com", "tiktok.com",
 }
-GENERIC_NAME_TOKENS = {"as", "asa", "ans", "da", "enk", "sa", "nuf", "company", "norge", "norway", "gruppen", "group"}
+GENERIC_NAME_TOKENS = {
+    "as", "asa", "ans", "da", "enk", "sa", "nuf", "sti", "iks", "sam", "ba", "ks",
+    "company", "norge", "norway", "gruppen", "group", "holding", "invest", "eiendom",
+}
+FREE_MAIL_DOMAINS = {
+    "gmail.com", "hotmail.com", "outlook.com", "live.com", "yahoo.com", "yahoo.no",
+    "icloud.com", "online.no", "frisurf.no", "broadpark.no", "lyse.net", "getmail.no",
+    "telenor.no", "start.no", "c2i.net", "ntebb.no", "enivest.net", "mail.com",
+    "protonmail.com", "proton.me", "me.com", "msn.com", "altibox.no", "vikenfiber.no",
+    "haugnett.no", "bluezone.no", "styrerommet.net", "styrerommet.no",
+}
+PROFESSIONAL_PREFIXES = {
+    "arkitektfirma", "advokatfirma", "tannlege", "lege", "regnskap", "malerfirma", "snekkerfirma",
+}
+
+
+def generate_slug_candidates(name: str) -> list[str]:
+    """Generate domain permutations from company legal name."""
+    tokens = _tokens(name)
+    distinctive = [t for t in tokens if t not in GENERIC_NAME_TOKENS]
+    if not distinctive:
+        return []
+
+    slugs = []
+    # All distinctive tokens combined
+    compact = "".join(distinctive)
+    if len(compact) >= 3:
+        slugs.append(compact)
+
+    # Hyphenated if multiple tokens
+    if len(distinctive) >= 2:
+        slugs.append("-".join(distinctive))
+
+    # If prefix is professional prefix like arkitektfirma, also try without prefix
+    if len(distinctive) >= 2 and distinctive[0] in PROFESSIONAL_PREFIXES:
+        slugs.append("".join(distinctive[1:]))
+        if len(distinctive[1:]) >= 2:
+            slugs.append("-".join(distinctive[1:]))
+
+    # If distinctive ends with norge/gruppen, also try without
+    if len(distinctive) >= 2 and distinctive[-1] in {"norge", "gruppen", "group"}:
+        slugs.append("".join(distinctive[:-1]))
+
+    domains = []
+    for slug in slugs:
+        if len(slug) >= 3:
+            domains.append(f"https://www.{slug}.no")
+            domains.append(f"http://{slug}.no")
+    return domains
+
+
+def generate_website_candidates(profile: dict[str, Any], max_candidates: int = 5) -> list[dict[str, str]]:
+    """Generate candidate website URLs from registry, email domain, and legal name."""
+    candidates: list[dict[str, str]] = []
+    seen_hosts: set[str] = set()
+
+    def add_candidate(url: str, source: str) -> None:
+        norm = normalize_homepage(url)
+        if not norm:
+            return
+        host = (urllib.parse.urlparse(norm).hostname or "").casefold().removeprefix("www.")
+        if not host or host in seen_hosts:
+            return
+        if any(host == b or host.endswith("." + b) for b in BLOCKED_DISCOVERY_HOSTS):
+            return
+        seen_hosts.add(host)
+        candidates.append({"url": norm, "source": source, "host": host})
+
+    # 1. Registry declared website (from bulk or registry_live)
+    reg_web = profile.get("website") or (profile.get("evidence", {}).get("registry_live", {}).get("value") or {}).get("website")
+    if reg_web:
+        add_candidate(reg_web, "registry_website")
+
+    # 2. Registry email domain (from registry_live or profile)
+    reg_val = profile.get("evidence", {}).get("registry_live", {}).get("value") or {}
+    email = reg_val.get("email") or profile.get("email")
+    if email and "@" in email:
+        email_domain = email.split("@")[-1].strip().lower()
+        if email_domain and email_domain not in FREE_MAIL_DOMAINS and "." in email_domain:
+            add_candidate(f"https://www.{email_domain}", "registry_email_domain")
+            add_candidate(f"http://{email_domain}", "registry_email_domain")
+
+    # 3. Name-based domain permutations
+    name = str(profile.get("name") or "")
+    for url in generate_slug_candidates(name):
+        if len(candidates) >= max_candidates:
+            break
+        add_candidate(url, "name_slug")
+
+    return candidates[:max_candidates]
 
 
 def build_company_search_query(profile: dict[str, Any]) -> str:

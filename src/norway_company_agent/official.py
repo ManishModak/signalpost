@@ -163,6 +163,8 @@ def normalize_entity(body: Any) -> dict[str, Any]:
         "bankrupt": body.get("konkurs"),
         "liquidating": body.get("underAvvikling"),
         "website": body.get("hjemmeside"),
+        "email": body.get("epostadresse"),
+        "phone": body.get("telefon") or body.get("mobil"),
         "industry": body.get("naeringskode1"),
         "business_address": body.get("forretningsadresse"),
         "postal_address": body.get("postadresse"),

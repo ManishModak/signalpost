@@ -88,16 +88,23 @@ def test_gold_catches_deliberate_wrong_company() -> None:
 
     def check_wrong(profile: dict, gold: dict) -> int:
         gold_web = gold.get("expected_website")
-        rejected_webs = [u.rstrip("/").lower() for u in gold.get("rejected_websites", [])]
+        rejected_webs = gold.get("rejected_websites", [])
         web_rec = profile.get("evidence", {}).get("website", {})
         is_available = web_rec.get("status") == "available"
         ev_web = (web_rec.get("value") or {}).get("final_url")
         if is_available and ev_web:
-            norm_ev = ev_web.rstrip("/").lower()
-            if any(norm_ev == rej or norm_ev.startswith(rej) or rej.startswith(norm_ev) for rej in rejected_webs):
+            import re
+            canon_ev = re.sub(r"^www\.", "", re.sub(r"^https?://", "", ev_web.strip().lower())).rstrip("/")
+            canon_rejections = [
+                re.sub(r"^www\.", "", re.sub(r"^https?://", "", u.strip().lower())).rstrip("/")
+                for u in rejected_webs
+            ]
+            if any(canon_ev == rej or canon_ev.startswith(rej) or rej.startswith(canon_ev) for rej in canon_rejections):
                 return 1
-            if gold_web is not None and norm_ev != gold_web.rstrip("/").lower():
-                return 1
+            if gold_web is not None:
+                canon_gold = re.sub(r"^www\.", "", re.sub(r"^https?://", "", gold_web.strip().lower())).rstrip("/")
+                if canon_ev != canon_gold:
+                    return 1
             if gold_web is None:
                 return 1
         return 0
