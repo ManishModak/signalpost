@@ -80,27 +80,84 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     normalized_raw = unicodedata.normalize("NFKD", candidate_text).encode("ascii", "ignore").decode().casefold()
     homepage_token_sets = [set(_tokens(part)) for part in homepage_identity_parts if part]
     exact_homepage_name = bool(core and any(set(core).issubset(tokens) for tokens in homepage_token_sets))
-    substantive_homepage = len(str(value.get("main_text_excerpt") or "").strip()) >= 100
+    total_homepage_text = (
+        str(value.get("main_text_excerpt") or "") + " " +
+        str(value.get("identity_text_excerpt") or "") + " " +
+        str(value.get("title") or "")
+    ).strip()
+    substantive_homepage = len(total_homepage_text) >= 20
     is_business_sports_club = bool(re.search(r"(?:^|\s)B\.?\s*I\.?\s*L\.?(?:\s|$)", str(profile.get("name") or ""), re.I))
 
     # Official facts for Reverse Proof:
     reg_val = profile.get("evidence", {}).get("registry_live", {}).get("value") or {}
+    reg_bulk = profile.get("evidence", {}).get("registry", {}).get("value") or {}
     roles_val = profile.get("evidence", {}).get("roles", {}).get("value") or {}
-    bus_addr = reg_val.get("business_address") or profile.get("business_address") or {}
 
-    postnummer = str(bus_addr.get("postnummer") or "")
-    poststed = str(bus_addr.get("poststed") or "")
-    municipality = str(profile.get("municipality") or bus_addr.get("kommune") or "")
-    phone_digits = re.sub(r"\D", "", str(reg_val.get("phone") or profile.get("phone") or ""))
-    email = str(reg_val.get("email") or profile.get("email") or "").lower()
+    # 1. Location facts (Postnummer, Street, Municipality/Poststed)
+    postnumre = set()
+    street_tokens = set()
+    poststeder = set()
 
-    has_postnummer = bool(postnummer and len(postnummer) == 4 and re.search(r"\b" + re.escape(postnummer) + r"\b", candidate_text))
-    has_poststed = bool(poststed and len(poststed) >= 3 and set(_tokens(poststed)) <= candidate_tokens)
-    has_municipality = bool(municipality and len(municipality) >= 3 and set(_tokens(municipality)) <= candidate_tokens)
-    has_location = has_postnummer or has_poststed or has_municipality
-    has_phone = bool(len(phone_digits) >= 8 and phone_digits in compact_candidate)
+    for addr in (
+        reg_val.get("business_address"),
+        reg_val.get("postal_address"),
+        profile.get("business_address"),
+        profile.get("postal_address"),
+    ):
+        if isinstance(addr, dict):
+            pn = str(addr.get("postnummer") or "").strip()
+            if len(pn) == 4 and pn.isdigit():
+                postnumre.add(pn)
+            ps = str(addr.get("poststed") or "").strip()
+            if len(ps) >= 4 and ps.casefold() not in {"oslo", "norge", "norway"}:
+                poststeder.add(ps)
+            for line in addr.get("adresse", []):
+                for tok in _tokens(line):
+                    if len(tok) >= 4 and tok not in {"gate", "gata", "veien", "vei", "postboks", "boks"}:
+                        street_tokens.add(tok)
+
+    for k in ("forretningsadresse.postnummer", "postadresse.postnummer"):
+        pn = str(reg_bulk.get(k) or "").strip()
+        if len(pn) == 4 and pn.isdigit():
+            postnumre.add(pn)
+
+    for k in ("forretningsadresse.kommune", "postadresse.kommune"):
+        ps = str(reg_bulk.get(k) or "").strip()
+        if len(ps) >= 4 and ps.casefold() not in {"oslo", "norge", "norway"}:
+            poststeder.add(ps)
+
+    for k in ("forretningsadresse.adresse", "postadresse.adresse"):
+        for tok in _tokens(reg_bulk.get(k)):
+            if len(tok) >= 4 and tok not in {"gate", "gata", "veien", "vei", "postboks", "boks"}:
+                street_tokens.add(tok)
+
+    for loc in (profile.get("evidence", {}).get("locations", {}).get("value") or {}).get("locations", []):
+        loc_addr = loc.get("address") or {}
+        pn = str(loc_addr.get("postnummer") or "").strip()
+        if len(pn) == 4 and pn.isdigit():
+            postnumre.add(pn)
+        ps = str(loc_addr.get("poststed") or "").strip()
+        if len(ps) >= 4 and ps.casefold() not in {"oslo", "norge", "norway"}:
+            poststeder.add(ps)
+
+    muni = str(profile.get("municipality") or "").strip()
+    if len(muni) >= 4 and muni.casefold() not in {"oslo", "norge", "norway"}:
+        poststeder.add(muni)
+
+    has_postnummer = any(re.search(r"\b" + re.escape(pn) + r"\b", candidate_text) for pn in postnumre)
+    has_street = bool(street_tokens and street_tokens & candidate_tokens)
+    has_poststed = any(set(_tokens(ps)) <= candidate_tokens for ps in poststeder)
+    has_location = bool(has_postnummer or has_street or has_poststed)
+
+    # 2. Contact facts (Phone, Email)
+    phone_raw = str(reg_val.get("phone") or profile.get("phone") or reg_bulk.get("telefon") or "")
+    phone_digits = re.sub(r"\D", "", phone_raw)
+    has_phone = bool(len(phone_digits) >= 8 and phone_digits[-8:] in compact_candidate)
+
+    email = str(reg_val.get("email") or profile.get("email") or reg_bulk.get("epost") or "").lower().strip()
     has_email = bool(email and "@" in email and email in candidate_text.lower())
 
+    # 3. Leadership facts
     leader_roles = roles_val.get("roles", [])
     has_leader = False
     for r in leader_roles:
@@ -114,15 +171,30 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     detected_orgs = set(re.findall(r"\b[89]\d{8}\b", candidate_text))
     competing_org = bool(detected_orgs and org_digits and org_digits not in detected_orgs)
 
-    reg_declared_url = profile.get("website") or (
-        (profile.get("evidence", {}).get("registry_live", {}).get("value") or {}).get("website")
+    candidate_source = (
+        website.get("candidate_source")
+        or value.get("candidate_source")
+        or profile.get("candidate_source")
+    )
+    reg_declared_url = (
+        profile.get("website")
+        or ((profile.get("evidence", {}).get("registry_live", {}).get("value") or {}).get("website"))
+        or reg_bulk.get("hjemmeside")
     )
     declared_host = _normalize_host(reg_declared_url)
     current_host = _normalize_host(value.get("final_url") or website.get("source_url"))
-    is_registry_declared = bool(declared_host and current_host and declared_host == current_host)
-    is_no_domain = not current_host or current_host.endswith(".no")
 
-    has_location = bool(has_postnummer or (has_poststed and len(poststed) >= 4))
+    if candidate_source in {"name_slug", "registry_email_domain"}:
+        is_registry_declared = False
+    elif declared_host and current_host:
+        is_registry_declared = (declared_host == current_host)
+    elif declared_host and not current_host:
+        is_registry_declared = True
+    elif not declared_host and current_host:
+        is_registry_linked_source = str(website.get("source_type") or "").startswith("registry_linked_")
+        is_registry_declared = is_registry_linked_source and (candidate_source != "name_slug") and (website.get("source_type") != "company_website_discovery")
+    else:
+        is_registry_declared = True
 
     distinctive_core = [t for t in core if t not in {"norge", "norway", "gruppen", "group"}] or core
     has_distinctive_name = bool(distinctive_core and set(distinctive_core).issubset(candidate_tokens))
@@ -148,12 +220,12 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     elif has_distinctive_name and (has_location or has_phone or has_leader or has_email) and substantive_homepage:
         score = 0.95
         reasons.append(f"distinctive legal-name tokens verified with independent reverse-proof signals (location={has_location}, phone={has_phone}, leader={has_leader}, email={has_email})")
-    elif (is_registry_declared or is_no_domain) and len(core) >= 2 and exact_homepage_name:
+    elif is_registry_declared and len(core) >= 2 and exact_homepage_name:
         score = 0.95
-        reasons.append(f"all normalized legal-name tokens appear together on homepage ({'registry-declared' if is_registry_declared else '.no domain'})")
-    elif (is_registry_declared or (has_location or has_phone or has_leader or has_email)) and len(core) == 1 and exact_homepage_name and substantive_homepage:
+        reasons.append("all normalized legal-name tokens appear together on registry-declared homepage")
+    elif is_registry_declared and len(core) == 1 and exact_homepage_name and substantive_homepage:
         score = 0.95
-        reasons.append("single distinctive legal-name token verified on homepage with substantive content")
+        reasons.append("single distinctive legal-name token verified on registry-declared homepage")
     elif exact_homepage_name:
         score = 0.80
         reasons.append("legal name appears on candidate domain but lacks independent reverse-proof verification")

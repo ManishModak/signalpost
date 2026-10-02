@@ -121,3 +121,107 @@ def test_reverse_proof_rejects_competing_org_number() -> None:
     assert assessment["publishable"] is False
     assert assessment["score"] < 0.5
     assert any("different organisation number" in r for r in assessment["reasons"])
+
+
+def test_reverse_proof_rejects_unverified_no_domain() -> None:
+    """Verify that a candidate .no domain matching name tokens is rejected if it lacks reverse proof."""
+    profile = {
+        "organisation_number": "927210657",
+        "name": "OUT OF BOUNDS AS",
+        "municipality": "BÆRUM",
+        "evidence": {
+            "registry_live": {
+                "value": {
+                    "business_address": {"adresse": ["Bjerkeholtet 12"], "postnummer": "1344", "poststed": "HASLUM"},
+                }
+            },
+            "roles": {
+                "value": {
+                    "roles": [
+                        {"name": "Thomas Håkonsen", "role": "Styrets leder"},
+                        {"name": "Marius Alexander Wold", "role": "Styremedlem"},
+                    ]
+                }
+            },
+            "website": {
+                "status": "available",
+                "value": {
+                    "final_url": "https://www.out-of-bounds.no/",
+                    "title": "Billige Golfballer | Out of Bounds",
+                    "main_text_excerpt": "Out of Bounds tilbyr brukte golfballer og golfutstyr online.",
+                },
+            },
+        },
+    }
+    assessment = assess_website_identity(profile)
+    assert assessment["publishable"] is False
+    assert assessment["status"] == "review"
+    assert assessment["score"] == 0.80
+    assert any("lacks independent reverse-proof" in r for r in assessment["reasons"])
+
+
+def test_reverse_proof_rejects_homonym_domain_with_different_leaders() -> None:
+    """Verify that a candidate domain with different leaders and location is rejected."""
+    profile = {
+        "organisation_number": "933823369",
+        "name": "MY SPACE AS",
+        "municipality": "TØNSBERG",
+        "evidence": {
+            "registry_live": {
+                "value": {
+                    "business_address": {"adresse": ["Rambergveien 1"], "postnummer": "3115", "poststed": "TØNSBERG"},
+                }
+            },
+            "roles": {
+                "value": {
+                    "roles": [
+                        {"name": "Maria Fjeld", "role": "Styrets leder"},
+                        {"name": "Andreas Atlas Holmen Reed", "role": "Styremedlem"},
+                    ]
+                }
+            },
+            "website": {
+                "status": "available",
+                "value": {
+                    "final_url": "https://my-space.no/",
+                    "title": "Home - MY-SPACE",
+                    "main_text_excerpt": "My-Space offers custom interiors. Contact Aleksandra Wasyl or Dariusz Bobko.",
+                },
+            },
+        },
+    }
+    assessment = assess_website_identity(profile)
+    assert assessment["publishable"] is False
+    assert assessment["status"] == "review"
+    assert assessment["score"] == 0.80
+
+
+def test_reverse_proof_accepts_footer_location() -> None:
+    """Verify that reverse proof accepts when footer identity evidence confirms street / postal code."""
+    profile = {
+        "organisation_number": "924585463",
+        "name": "RB PROFF PARTNER AS",
+        "municipality": "OSLO",
+        "evidence": {
+            "registry_live": {
+                "value": {
+                    "business_address": {"adresse": ["Høydalsveien 8"], "postnummer": "1263", "poststed": "OSLO"},
+                    "phone": "92566136",
+                }
+            },
+            "roles": {"value": {"roles": []}},
+            "website": {
+                "status": "available",
+                "value": {
+                    "final_url": "https://www.rbproffpartner.no/",
+                    "title": "RB Proff Partner AS",
+                    "main_text_excerpt": "Din profesjonelle byggepartner.",
+                    "identity_text_excerpt": "Høydalsveien 8, 1263 OSLO. Ring oss: 92 56 61 36. © 2020 RB Proff Partner AS",
+                },
+            },
+        },
+    }
+    assessment = assess_website_identity(profile)
+    assert assessment["publishable"] is True
+    assert assessment["score"] >= 0.95
+
