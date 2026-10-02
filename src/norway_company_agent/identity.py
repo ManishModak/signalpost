@@ -152,6 +152,9 @@ def apply_website_identity_gate(profile: dict[str, Any], website: dict[str, Any]
         for item in social_assessments
         if assessment["publishable"] and item["publishable"]
     ]
+    if not assessment["publishable"]:
+        website["status"] = "not_found"
+        website["note"] = f"identity_gate_rejected: {assessment.get('status', 'unpublishable')}"
     website["value"] = value
     return {
         "website": website,

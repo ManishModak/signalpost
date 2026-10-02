@@ -50,9 +50,10 @@ def calculate_per_family_coverage(profiles: list[dict[str, Any]]) -> dict[str, A
 
         # 5. Website
         web = evidence_dict.get("website", {})
-        if web.get("status") == "available":
+        web_val = web.get("value") or {}
+        is_publishable = (web_val.get("identity_assessment") or {}).get("publishable", False) if "identity_assessment" in web_val else True
+        if web.get("status") == "available" and is_publishable:
             website_available += 1
-            web_val = web.get("value") or {}
             # Owned profiles (social links on verified website)
             if web_val.get("social_links"):
                 owned_profiles_count += 1

@@ -144,10 +144,22 @@ def run_eval(
         for profile in ordered_profiles:
             org = profile["organisation_number"]
             if org in gold_map:
-                gold_web = gold_map[org].get("expected_website")
-                ev_web = (profile.get("evidence", {}).get("website", {}).get("value") or {}).get("final_url")
-                if gold_web and ev_web and gold_web.rstrip("/") != ev_web.rstrip("/"):
-                    wrong_company_count += 1
+                gold_item = gold_map[org]
+                gold_web = gold_item.get("expected_website")
+                rejected_webs = [u.rstrip("/").lower() for u in gold_item.get("rejected_websites", [])]
+                web_rec = profile.get("evidence", {}).get("website", {})
+                is_available = web_rec.get("status") == "available"
+                ev_web = (web_rec.get("value") or {}).get("final_url")
+                if is_available and ev_web:
+                    norm_ev = ev_web.rstrip("/").lower()
+                    if any(norm_ev == rej or norm_ev.startswith(rej) or rej.startswith(norm_ev) for rej in rejected_webs):
+                        wrong_company_count += 1
+                    elif gold_web is not None:
+                        norm_gold = gold_web.rstrip("/").lower()
+                        if norm_ev != norm_gold:
+                            wrong_company_count += 1
+                    elif gold_web is None:
+                        wrong_company_count += 1
 
     proxy_score = compute_competition_proxy_score(
         coverage=coverage,

@@ -1,0 +1,142 @@
+"""Tests for evaluation scorer and gold label verification."""
+
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from eval.scorer import (
+    calculate_per_family_coverage,
+    compute_competition_proxy_score,
+)
+
+
+def test_gold_jsonl_integrity() -> None:
+    """Verify gold.jsonl exists, has >= 40 rows, and valid schema."""
+    gold_path = ROOT / "eval" / "gold.jsonl"
+    assert gold_path.exists(), "eval/gold.jsonl must exist"
+
+    lines = [line.strip() for line in gold_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) >= 40, f"Expected at least 40 gold records, got {len(lines)}"
+
+    required_keys = {"organisation_number", "name", "expected_website", "rejected_websites", "has_filed_financials"}
+    seen_orgs = set()
+    for idx, line in enumerate(lines):
+        data = json.loads(line)
+        missing = required_keys - set(data.keys())
+        assert not missing, f"Row {idx} ({data.get('organisation_number')}) missing keys: {missing}"
+        assert data["organisation_number"] not in seen_orgs, f"Duplicate org: {data['organisation_number']}"
+        seen_orgs.add(data["organisation_number"])
+        assert isinstance(data["rejected_websites"], list)
+
+
+def test_gold_catches_deliberate_wrong_company() -> None:
+    """Verify that wrong-company publications are detected by gold comparison."""
+    gold_item = {
+        "organisation_number": "914561302",
+        "name": "APPELX AS",
+        "expected_website": "http://www.appelx.no/",
+        "rejected_websites": ["https://www.studiox.no/"],
+    }
+
+    # Case A: Correct publication -> 0 wrong
+    mock_correct = {
+        "organisation_number": "914561302",
+        "evidence": {
+            "website": {
+                "status": "available",
+                "value": {"final_url": "http://www.appelx.no/"},
+            }
+        },
+    }
+
+    # Case B: Rejected website published -> wrong company
+    mock_rejected = {
+        "organisation_number": "914561302",
+        "evidence": {
+            "website": {
+                "status": "available",
+                "value": {"final_url": "https://www.studiox.no/"},
+            }
+        },
+    }
+
+    # Case C: Mismatched arbitrary website published -> wrong company
+    mock_mismatch = {
+        "organisation_number": "914561302",
+        "evidence": {
+            "website": {
+                "status": "available",
+                "value": {"final_url": "https://www.randomwrongsite.com/"},
+            }
+        },
+    }
+
+    # Case D: Rejected/unpublishable website marked not_found -> 0 wrong (correct abstention)
+    mock_abstain = {
+        "organisation_number": "914561302",
+        "evidence": {
+            "website": {
+                "status": "not_found",
+                "value": {"final_url": "https://www.studiox.no/"},
+            }
+        },
+    }
+
+    def check_wrong(profile: dict, gold: dict) -> int:
+        gold_web = gold.get("expected_website")
+        rejected_webs = [u.rstrip("/").lower() for u in gold.get("rejected_websites", [])]
+        web_rec = profile.get("evidence", {}).get("website", {})
+        is_available = web_rec.get("status") == "available"
+        ev_web = (web_rec.get("value") or {}).get("final_url")
+        if is_available and ev_web:
+            norm_ev = ev_web.rstrip("/").lower()
+            if any(norm_ev == rej or norm_ev.startswith(rej) or rej.startswith(norm_ev) for rej in rejected_webs):
+                return 1
+            if gold_web is not None and norm_ev != gold_web.rstrip("/").lower():
+                return 1
+            if gold_web is None:
+                return 1
+        return 0
+
+    assert check_wrong(mock_correct, gold_item) == 0
+    assert check_wrong(mock_rejected, gold_item) == 1
+    assert check_wrong(mock_mismatch, gold_item) == 1
+    assert check_wrong(mock_abstain, gold_item) == 0
+
+
+def test_scorer_penalties() -> None:
+    """Verify that competition proxy scorer zeroes precision if wrong company occurs."""
+    coverage = {
+        "official_identity": {"rate": 1.0, "covered": 100},
+        "financials": {"rate": 1.0, "covered": 100},
+        "roles": {"rate": 1.0, "covered": 100},
+        "locations": {"rate": 0.73, "covered": 73},
+        "verified_website": {"rate": 0.02, "covered": 2},
+        "owned_profiles": {"rate": 0.0, "covered": 0},
+        "workforce_jobs": {"rate": 0.0, "covered": 0},
+        "news_activity": {"rate": 0.0, "covered": 0},
+        "ratings_reviews": {"rate": 0.0, "covered": 0},
+        "evidence_completeness_rate": 1.0,
+    }
+    ops = {"p50_ms": 1500, "p95_ms": 4000, "requests": 500, "third_party_cost_usd": 0.0}
+    val = {
+        "passed": True,
+        "duplicate_org_count": 0,
+        "missing_org_count": 0,
+        "dropped_org_count": 0,
+        "checks": {"zero_silent_drops": True},
+    }
+
+    # Clean run
+    score_clean = compute_competition_proxy_score(coverage, ops, val, gold_wrong_count=0)
+    assert score_clean["breakdown"]["precision_and_evidence"]["score"] == 30.0
+    assert score_clean["total_score"] > 50.0
+
+    # Run with 1 wrong company -> precision zeroed
+    score_wrong = compute_competition_proxy_score(coverage, ops, val, gold_wrong_count=1)
+    assert score_wrong["breakdown"]["precision_and_evidence"]["score"] == 0.0
+    assert score_wrong["total_score"] == score_clean["total_score"] - 30.0
