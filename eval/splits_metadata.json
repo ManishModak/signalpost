@@ -1,0 +1,9 @@
+{
+  "seed": 20260823,
+  "universe_rows": 411160,
+  "dev_count": 100,
+  "holdout_count": 100,
+  "overlap": 0,
+  "dev_with_website": 7,
+  "holdout_with_website": 10
+}

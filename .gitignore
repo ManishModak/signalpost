@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+out/
+*.csv
+*.csv.gz
+signalpost-universe.jsonl.gz
+smoke-companies.jsonl
