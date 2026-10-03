@@ -22,20 +22,25 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
     reg_val = reg_rec.get("value") or {}
     reg_status = reg_rec.get("status", "not_found")
     if reg_status == "available" and reg_val:
-        nace = reg_val.get("nace") or {}
-        nace_desc = nace.get("description") or nace.get("beskrivelse") or "Unspecified sector"
-        nace_code = nace.get("code") or nace.get("kode") or ""
-        org_form = reg_val.get("org_form") or reg_val.get("organisasjonsform") or {}
-        form_code = org_form.get("code") or org_form.get("kode") or "AS"
-        reg_date = reg_val.get("registration_date") or reg_val.get("registreringsdatoEnhetsregisteret") or "Unknown"
-        municipality = (reg_val.get("business_address") or reg_val.get("forretningsadresse") or {}).get("municipality") or "Norway"
+        industry = reg_val.get("industry") or reg_val.get("nace") or reg_val.get("naeringskode1") or {}
+        nace_desc = (industry.get("beskrivelse") or industry.get("description") if isinstance(industry, dict) else "") or "Unspecified sector"
+        nace_code = (industry.get("kode") or industry.get("code") if isinstance(industry, dict) else "") or ""
 
+        org_form = reg_val.get("legal_form") or reg_val.get("org_form") or reg_val.get("organisasjonsform") or {}
+        form_code = org_form if isinstance(org_form, str) else (org_form.get("kode") or org_form.get("code") or "AS")
+
+        reg_date = reg_val.get("registration_date") or reg_val.get("registreringsdatoEnhetsregisteret") or "registered"
+
+        addr = reg_val.get("business_address") or reg_val.get("forretningsadresse") or reg_val.get("postal_address") or reg_val.get("postadresse") or {}
+        municipality = (addr.get("kommune") or addr.get("poststed") or addr.get("municipality") if isinstance(addr, dict) else "") or "Norway"
+
+        sector_str = f" operating under NACE {nace_code} ({nace_desc})" if nace_code else f" operating in {nace_desc}"
         fact_summary = (
             f"{legal_name} ({org_nr}) is a registered Norwegian {form_code} in {municipality}, "
-            f"established {reg_date}, operating under NACE {nace_code} ({nace_desc})."
+            f"established {reg_date},{sector_str}"
         )
     else:
-        fact_summary = f"Official registry record for {org_nr} is unavailable."
+        fact_summary = f"Official registry record for {org_nr} is unavailable"
 
     claims["CLM-ID-01"] = {
         "claim_id": "CLM-ID-01",
@@ -55,25 +60,62 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
     records = fin_val.get("records") or []
     if fin_status == "available" and records:
         latest = records[0]
-        year = latest.get("year", "latest")
-        rev = latest.get("sales_revenue") or latest.get("salgsinntekter") or latest.get("total_operating_income")
-        profit = latest.get("operating_profit") or latest.get("driftsresultat") or latest.get("annual_profit")
-        equity = latest.get("total_equity") or latest.get("egenkapital")
-        assets = latest.get("total_assets") or latest.get("sum_eiendeler")
+        period = latest.get("period") or {}
+        if isinstance(period, dict):
+            year = (period.get("tilDato") or period.get("fraDato") or "")[:4] or latest.get("year", "latest")
+        elif isinstance(period, str) and len(period) >= 4:
+            year = period[:4]
+        else:
+            year = latest.get("year", "latest")
+
+        rev = (
+            latest.get("revenue")
+            if latest.get("revenue") is not None
+            else latest.get("sales_revenue")
+            if latest.get("sales_revenue") is not None
+            else latest.get("salgsinntekter")
+            if latest.get("salgsinntekter") is not None
+            else latest.get("total_operating_income")
+        )
+        profit = (
+            latest.get("operating_result")
+            if latest.get("operating_result") is not None
+            else latest.get("operating_profit")
+            if latest.get("operating_profit") is not None
+            else latest.get("driftsresultat")
+            if latest.get("driftsresultat") is not None
+            else latest.get("annual_result")
+            if latest.get("annual_result") is not None
+            else latest.get("annual_profit")
+        )
+        equity = (
+            latest.get("equity")
+            if latest.get("equity") is not None
+            else latest.get("total_equity")
+            if latest.get("total_equity") is not None
+            else latest.get("egenkapital")
+        )
+        assets = (
+            latest.get("assets")
+            if latest.get("assets") is not None
+            else latest.get("total_assets")
+            if latest.get("total_assets") is not None
+            else latest.get("sum_eiendeler")
+        )
         currency = latest.get("currency", "NOK")
 
         parts = [f"Fiscal year {year}"]
         if rev is not None:
             parts.append(f"revenue: {rev:,.0f} {currency}")
         if profit is not None:
-            parts.append(f"profit: {profit:,.0f} {currency}")
+            parts.append(f"operating profit: {profit:,.0f} {currency}")
         if equity is not None:
             parts.append(f"equity: {equity:,.0f} {currency}")
         if assets is not None:
             parts.append(f"total assets: {assets:,.0f} {currency}")
-        fact_summary = f"Latest annual accounts ({'; '.join(parts)})."
+        fact_summary = f"Latest annual accounts ({'; '.join(parts)})"
     else:
-        fact_summary = f"Annual statutory accounts are not available in public registry (status: {fin_status})."
+        fact_summary = f"Annual statutory accounts are not available in public registry (status: {fin_status})"
 
     claims["CLM-FIN-01"] = {
         "claim_id": "CLM-FIN-01",

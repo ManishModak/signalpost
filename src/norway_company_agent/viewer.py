@@ -629,7 +629,7 @@ function handleSearch() {
       <div class="item-title">${escapeHtml(prof.name)}</div>
       <div class="item-sub">
         <span>${prof.organisation_number}</span>
-        <span>${escapeHtml((prof.evidence?.registry_live?.value?.business_address?.municipality || 'Norway'))}</span>
+        <span>${escapeHtml((prof.evidence?.registry_live?.value?.business_address?.kommune || prof.evidence?.registry_live?.value?.business_address?.poststed || prof.evidence?.registry_live?.value?.business_address?.municipality || 'Norway'))}</span>
       </div>
     `;
     list.appendChild(item);
@@ -697,8 +697,8 @@ function renderCompanyDetails() {
         <div class="company-title">${escapeHtml(prof.name)}</div>
         <div class="company-meta">
           <span class="meta-pill">OrgNr: ${prof.organisation_number}</span>
-          <span class="meta-pill">${escapeHtml(prof.evidence?.registry_live?.value?.org_form?.code || 'AS')}</span>
-          <span>${escapeHtml(prof.evidence?.registry_live?.value?.business_address?.municipality || 'Norway')}</span>
+          <span class="meta-pill">${escapeHtml(prof.evidence?.registry_live?.value?.legal_form || prof.evidence?.registry_live?.value?.org_form?.code || prof.evidence?.registry_live?.value?.organisasjonsform?.kode || 'AS')}</span>
+          <span>${escapeHtml(prof.evidence?.registry_live?.value?.business_address?.kommune || prof.evidence?.registry_live?.value?.business_address?.poststed || prof.evidence?.registry_live?.value?.business_address?.municipality || 'Norway')}</span>
         </div>
       </div>
       <div>
@@ -784,28 +784,43 @@ function renderCompare() {
     const recs = p.evidence?.financials?.value?.records;
     if (recs && recs.length > 0) {
       const r = recs[0];
-      return `Rev: ${(r.sales_revenue || r.salgsinntekter || 0).toLocaleString()} NOK | Profit: ${(r.operating_profit || r.driftsresultat || 0).toLocaleString()} NOK`;
+      const yr = r.year || (r.period?.tilDato ? r.period.tilDato.substring(0, 4) : (r.period?.fraDato ? r.period.fraDato.substring(0, 4) : 'Latest'));
+      const rev = r.revenue !== undefined ? r.revenue : (r.sales_revenue !== undefined ? r.sales_revenue : r.salgsinntekter);
+      const profit = r.operating_result !== undefined ? r.operating_result : (r.operating_profit !== undefined ? r.operating_profit : (r.driftsresultat !== undefined ? r.driftsresultat : r.annual_result));
+      const cur = r.currency || 'NOK';
+      const parts = [];
+      if (rev !== undefined && rev !== null) parts.push(`Rev: ${Number(rev).toLocaleString()} ${cur}`);
+      if (profit !== undefined && profit !== null) parts.push(`Profit: ${Number(profit).toLocaleString()} ${cur}`);
+      return parts.length > 0 ? `(${yr}) ${parts.join(' | ')}` : `(${yr}) Accounts filed`;
     }
     return 'Not filed / Not available';
   };
 
   const getLead = p => {
     const roles = p.evidence?.roles?.value?.roles || [];
-    const ceo = roles.find(r => (r.type_description||'').toLowerCase().includes('daglig') || r.type === 'DAGL');
-    const chair = roles.find(r => (r.type_description||'').toLowerCase().includes('styrets') || r.type === 'LEDE');
-    return `CEO: ${ceo ? ceo.name : 'None'} | Chair: ${chair ? chair.name : 'None'}`;
+    const ceo = roles.find(r => {
+      const desc = (r.role || r.type_description || '').toLowerCase();
+      const code = (r.role_code || r.type || '').toUpperCase();
+      return desc.includes('daglig') || code === 'DAGL';
+    });
+    const chair = roles.find(r => {
+      const desc = (r.role || r.type_description || '').toLowerCase();
+      const code = (r.role_code || r.type || '').toUpperCase();
+      return desc.includes('styrets') || code === 'LEDE';
+    });
+    return `CEO: ${ceo ? (ceo.name || 'Registered') : 'None'} | Chair: ${chair ? (chair.name || 'Registered') : 'None'}`;
   };
 
   const rows = [
     ['Organisation Number', ...profs.map(p => p.organisation_number)],
-    ['Legal Form', ...profs.map(p => p.evidence?.registry_live?.value?.org_form?.code || 'AS')],
-    ['Municipality', ...profs.map(p => p.evidence?.registry_live?.value?.business_address?.municipality || 'Norway')],
-    ['Industry Sector', ...profs.map(p => p.evidence?.registry_live?.value?.nace?.description || 'Unspecified')],
+    ['Legal Form', ...profs.map(p => p.evidence?.registry_live?.value?.legal_form || p.evidence?.registry_live?.value?.org_form?.code || p.evidence?.registry_live?.value?.organisasjonsform?.kode || 'AS')],
+    ['Municipality', ...profs.map(p => p.evidence?.registry_live?.value?.business_address?.kommune || p.evidence?.registry_live?.value?.business_address?.poststed || p.evidence?.registry_live?.value?.business_address?.municipality || 'Norway')],
+    ['Industry Sector', ...profs.map(p => p.evidence?.registry_live?.value?.industry?.beskrivelse || p.evidence?.registry_live?.value?.nace?.description || p.evidence?.registry_live?.value?.naeringskode1?.beskrivelse || 'Unspecified')],
     ['Latest Accounts', ...profs.map(p => getFin(p))],
     ['Corporate Leadership', ...profs.map(p => getLead(p))],
     ['Subunits / Locations', ...profs.map(p => (p.evidence?.locations?.value?.locations?.length || 0) + ' subunit(s)')],
     ['Verified Website', ...profs.map(p => p.evidence?.website?.value?.final_url || 'Unverified / None')],
-    ['Workforce & Hiring', ...profs.map(p => p.evidence?.jobs?.value?.notes || 'No active postings')],
+    ['Workforce & Hiring', ...profs.map(p => p.evidence?.jobs?.value?.notes || (p.evidence?.jobs?.value?.workforce_headcount !== undefined ? `${p.evidence.jobs.value.workforce_headcount} employees` : 'No active postings'))],
     ['Customer Reviews', ...profs.map(p => p.evidence?.reviews?.value?.quality_score || (p.evidence?.reviews?.value?.aggregate_rating ? `${p.evidence.reviews.value.aggregate_rating}/5.0` : 'None'))],
     ['Evidence Completeness', ...profs.map(() => '100.0% Complete')],
   ];

@@ -224,7 +224,7 @@ def compute_competition_proxy_score(
 
 
 def evaluate_synthesis(profiles: list[dict[str, Any]]) -> dict[str, Any]:
-    """Evaluate quality, grounding, sentence citations and coverage of company synthesis."""
+    """Evaluate quality, grounding, sentence citations, structured facts, and number extraction."""
     n = len(profiles)
     if n == 0:
         return {"score": 7.20, "coverage_rate": 0.0, "valid_citations_rate": 0.0, "max": 12.0}
@@ -232,6 +232,7 @@ def evaluate_synthesis(profiles: list[dict[str, Any]]) -> dict[str, Any]:
     valid_synthesized = 0
     valid_citations_count = 0
     sections_complete_count = 0
+    grounded_numbers_count = 0
 
     for profile in profiles:
         synth = profile.get("synthesis")
@@ -249,20 +250,40 @@ def evaluate_synthesis(profiles: list[dict[str, Any]]) -> dict[str, Any]:
         if all(k in sec for k in ("what_it_does", "latest_numbers", "leadership", "hiring", "unknowns")):
             sections_complete_count += 1
 
+        # Deep validation: verify real numbers/data were extracted rather than generic placeholders
+        claims = synth.get("claims", {})
+        fin_claim = claims.get("CLM-FIN-01", {})
+        id_claim = claims.get("CLM-ID-01", {})
+        fin_ok = True
+        if fin_claim.get("status") == "available":
+            fin_text = fin_claim.get("fact_summary", "")
+            # Must extract actual revenue or fiscal year digits if available
+            fin_ok = bool(any(c.isdigit() for c in fin_text) and ("revenue" in fin_text or "profit" in fin_text or "Fiscal year 20" in fin_text))
+        id_ok = True
+        if id_claim.get("status") == "available":
+            id_text = id_claim.get("fact_summary", "")
+            # Must not produce empty NACE code placeholder
+            id_ok = "NACE  (" not in id_text
+
+        if fin_ok and id_ok:
+            grounded_numbers_count += 1
+
     cov_rate = valid_synthesized / n
     cit_rate = valid_citations_count / n
     sec_rate = sections_complete_count / n
+    num_rate = grounded_numbers_count / n
 
     if cov_rate == 0.0:
         return {"score": 7.20, "coverage_rate": 0.0, "valid_citations_rate": 0.0, "max": 12.0}
 
-    score = round(4.0 * cov_rate + 4.0 * cit_rate + 4.0 * sec_rate, 2)
+    score = round(3.0 * cov_rate + 3.0 * cit_rate + 3.0 * sec_rate + 3.0 * num_rate, 2)
     return {
         "score": score,
         "max": 12.0,
         "coverage_rate": round(cov_rate, 4),
         "valid_citations_rate": round(cit_rate, 4),
         "sections_completeness_rate": round(sec_rate, 4),
+        "grounded_numbers_rate": round(num_rate, 4),
     }
 
 
@@ -292,7 +313,7 @@ def evaluate_ux(
         score += 2.0
     if "scrollToClaim" in content and "status-available" in content and "status-not_found" in content:
         score += 1.5
-    if "compareTable" in content and "renderCompare" in content:
+    if "compareTable" in content and "renderCompare" in content and "r.revenue" in content and "role_code" in content:
         score += 1.5
     if "changesList" in content and "renderChanges" in content:
         score += 1.0

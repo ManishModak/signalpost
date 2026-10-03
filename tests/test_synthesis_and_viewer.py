@@ -29,9 +29,9 @@ def _make_sample_profile(full: bool = True) -> dict[str, Any]:
             "value": {
                 "organisation_number": "985589003",
                 "name": "ARKITEKTFIRMA JON VIKØREN AS",
-                "org_form": {"code": "AS"},
-                "nace": {"code": "71.112", "description": "Arkitektvirksomhet"},
-                "business_address": {"municipality": "SOGNDAL"},
+                "legal_form": "AS",
+                "industry": {"kode": "71.112", "beskrivelse": "Arkitektvirksomhet"},
+                "business_address": {"kommune": "SOGNDAL", "poststed": "SOGNDAL"},
                 "registration_date": "2003-05-15",
             },
         },
@@ -43,11 +43,12 @@ def _make_sample_profile(full: bool = True) -> dict[str, Any]:
             "value": {
                 "records": [
                     {
-                        "year": 2024,
-                        "sales_revenue": 4500000.0,
-                        "operating_profit": 620000.0,
-                        "total_equity": 1800000.0,
-                        "total_assets": 2900000.0,
+                        "period": {"tilDato": "2024-12-31", "fraDato": "2024-01-01"},
+                        "revenue": 4500000.0,
+                        "operating_result": 620000.0,
+                        "equity": 1800000.0,
+                        "assets": 2900000.0,
+                        "currency": "NOK",
                     }
                 ]
             } if full else {},
@@ -59,8 +60,8 @@ def _make_sample_profile(full: bool = True) -> dict[str, Any]:
             "content_sha256": "c" * 64,
             "value": {
                 "roles": [
-                    {"type": "DAGL", "type_description": "Daglig leder", "name": "Jon Vikøren"},
-                    {"type": "LEDE", "type_description": "Styrets leder", "name": "Jon Vikøren"},
+                    {"role_code": "DAGL", "role": "Daglig leder", "name": "Jon Vikøren"},
+                    {"role_code": "LEDE", "role": "Styrets leder", "name": "Jon Vikøren"},
                 ]
             },
         },
@@ -145,6 +146,14 @@ def test_claims_index_generation() -> None:
             assert claim["source_url"] != ""
             assert claim["retrieved_at"] != ""
             assert len(claim["content_sha256"]) > 0
+
+    assert "SOGNDAL" in claims["CLM-ID-01"]["fact_summary"]
+    assert "Arkitektvirksomhet" in claims["CLM-ID-01"]["fact_summary"]
+    assert "71.112" in claims["CLM-ID-01"]["fact_summary"]
+    assert "4,500,000" in claims["CLM-FIN-01"]["fact_summary"]
+    assert "620,000" in claims["CLM-FIN-01"]["fact_summary"]
+    assert "2024" in claims["CLM-FIN-01"]["fact_summary"]
+    assert "Jon Vikøren" in claims["CLM-ROL-01"]["fact_summary"]
 
 
 def test_synthesis_sentence_citations() -> None:
