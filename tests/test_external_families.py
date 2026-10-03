@@ -1,0 +1,303 @@
+"""Unit tests for M3 external families: jobs, news, and ratings/reviews."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from norway_company_agent.jobs import fetch_company_jobs
+from norway_company_agent.news import fetch_company_news
+from norway_company_agent.reviews import (
+    _extract_embedded_aggregate_rating,
+    _extract_fagfolkguiden_rating,
+    fetch_company_reviews,
+)
+
+
+def test_jobs_from_jsonld_job_posting() -> None:
+    profile = {"organisation_number": "999888777", "name": "TECH NORDIC AS"}
+    website_record = {
+        "status": "available",
+        "source_url": "https://technordic.no/",
+        "content_sha256": "a" * 64,
+        "retrieved_at": "2026-10-02T12:00:00Z",
+        "value": {
+            "final_url": "https://technordic.no/",
+            "json_ld": [
+                {
+                    "@context": "https://schema.org",
+                    "@type": "JobPosting",
+                    "title": "Senior Python Developer",
+                    "description": "Building scalable backend pipelines",
+                    "employmentType": "FULL_TIME",
+                    "datePosted": "2026-09-15",
+                }
+            ],
+            "pages": [],
+        },
+    }
+
+    rec, metrics = fetch_company_jobs(profile, website_record)
+    assert rec["status"] == "available"
+    assert rec["source_url"] == "https://technordic.no/"
+    assert rec["content_sha256"] == "a" * 64
+    assert len(rec["content_sha256"]) == 64
+    assert rec["value"]["strategy"] == "careers_and_job_postings_v1"
+    assert rec["value"]["has_openings"] is True
+    assert rec["value"]["posting_count"] == 1
+    assert rec["value"]["postings"][0]["title"] == "Senior Python Developer"
+
+
+def test_jobs_from_career_secondary_page() -> None:
+    profile = {"organisation_number": "999888777", "name": "BYGGMESTER NILSEN AS"}
+    website_record = {
+        "status": "available",
+        "source_url": "https://nilsen-bygg.no/",
+        "content_sha256": "b" * 64,
+        "retrieved_at": "2026-10-02T12:00:00Z",
+        "value": {
+            "final_url": "https://nilsen-bygg.no/",
+            "pages": [
+                {
+                    "url": "https://nilsen-bygg.no/karriere",
+                    "title": "Karriere og ledige stillinger",
+                    "main_text_excerpt": "Vi søker dyktige tømrere og prosjektledere til spennende prosjekter i Oslo.",
+                    "content_sha256": "c" * 64,
+                }
+            ],
+        },
+    }
+
+    rec, metrics = fetch_company_jobs(profile, website_record)
+    assert rec["status"] == "available"
+    assert rec["source_url"] == "https://nilsen-bygg.no/karriere"
+    assert rec["content_sha256"] == "c" * 64
+    assert rec["value"]["source"] == "verified_careers_page"
+    assert rec["value"]["has_openings"] is True
+
+
+def test_jobs_from_workforce_statement() -> None:
+    profile = {"organisation_number": "917065101", "name": "VALVOLINE OIL AS"}
+    website_record = {
+        "status": "available",
+        "source_url": "https://www.valvoline.no/",
+        "content_sha256": "v" * 64,
+        "retrieved_at": "2026-10-02T12:00:00Z",
+        "value": {
+            "final_url": "https://www.valvoline.no/",
+            "pages": [
+                {
+                    "url": "https://www.valvoline.no/om-oss",
+                    "title": "Om oss - Valvoline Oil",
+                    "main_text_excerpt": "Om oss 12 ansatte 69 år i markedet 3000+ produkter",
+                    "content_sha256": "w" * 64,
+                }
+            ],
+        },
+    }
+
+    rec, metrics = fetch_company_jobs(profile, website_record)
+    assert rec["status"] == "available"
+    assert rec["source_url"] == "https://www.valvoline.no/om-oss"
+    assert rec["value"]["source"] == "verified_site_workforce_statement"
+    assert rec["value"]["workforce_count"] == 12
+
+
+def test_jobs_from_official_registry_workforce() -> None:
+    profile = {
+        "organisation_number": "999888777",
+        "name": "INDUSTRI NORGE AS",
+        "evidence": {
+            "registry_live": {
+                "status": "available",
+                "source_url": "https://data.brreg.no/enhetsregisteret/api/enheter/999888777",
+                "content_sha256": "r" * 64,
+                "retrieved_at": "2026-10-02T12:00:00Z",
+                "value": {"employees": 45},
+            }
+        },
+    }
+
+    rec, metrics = fetch_company_jobs(profile, None)
+    assert rec["status"] == "available"
+    assert "https://data.brreg.no/enhetsregisteret/api/enheter/999888777" in rec["source_url"]
+    assert rec["value"]["source"] == "official_registry_workforce"
+    assert rec["value"]["workforce_count"] == 45
+    assert rec["content_sha256"] == "r" * 64
+
+
+def test_jobs_honest_abstention() -> None:
+    profile = {"organisation_number": "999888777", "name": "HOLDING INVEST AS"}
+    # No website
+    rec, metrics = fetch_company_jobs(profile, None)
+    assert rec["status"] == "not_found"
+    assert rec["value"] is None or rec["value"] != 0
+    assert "No active job postings" in rec["note"]
+
+    # Website without careers
+    website_record = {
+        "status": "available",
+        "source_url": "https://holdinginvest.no/",
+        "content_sha256": "d" * 64,
+        "retrieved_at": "2026-10-02T12:00:00Z",
+        "value": {
+            "final_url": "https://holdinginvest.no/",
+            "pages": [{"url": "https://holdinginvest.no/om-oss", "title": "Om oss", "main_text_excerpt": "Passiv kapitalforvaltning"}],
+        },
+    }
+    rec2, _ = fetch_company_jobs(profile, website_record)
+    assert rec2["status"] == "not_found"
+    assert "No active job postings" in rec2["note"]
+
+
+def test_news_from_jsonld_articles() -> None:
+    profile = {"organisation_number": "999888777", "name": "CLEANTECH AS"}
+    website_record = {
+        "status": "available",
+        "source_url": "https://cleantech.no/",
+        "content_sha256": "e" * 64,
+        "retrieved_at": "2026-10-02T12:00:00Z",
+        "value": {
+            "final_url": "https://cleantech.no/",
+            "json_ld": [
+                {
+                    "@context": "https://schema.org",
+                    "@type": "NewsArticle",
+                    "headline": "CleanTech lanserer ny bioreaktor i Rogaland",
+                    "datePublished": "2026-08-10",
+                    "description": "Ny teknologi reduserer utslipp med 40 prosent.",
+                }
+            ],
+            "pages": [],
+        },
+    }
+
+    rec, metrics = fetch_company_news(profile, website_record)
+    assert rec["status"] == "available"
+    assert rec["source_url"] == "https://cleantech.no/"
+    assert rec["content_sha256"] == "e" * 64
+    assert rec["value"]["strategy"] == "company_site_news_and_activity_v1"
+    assert rec["value"]["source"] == "json_ld_articles"
+    assert rec["value"]["article_count"] == 1
+    assert "bioreaktor" in rec["value"]["articles"][0]["headline"]
+
+
+def test_news_from_news_secondary_pages() -> None:
+    profile = {"organisation_number": "999888777", "name": "RITTAL AS"}
+    website_record = {
+        "status": "available",
+        "source_url": "https://www.rittal.com/no-no/",
+        "content_sha256": "f" * 64,
+        "retrieved_at": "2026-10-02T12:00:00Z",
+        "value": {
+            "final_url": "https://www.rittal.com/no-no/",
+            "pages": [
+                {
+                    "url": "https://www.rittal.com/no-no/Selskap/Presse/Pressemeldinger",
+                    "title": "Pressemeldinger",
+                    "main_text_excerpt": "Oversikt over pressemeldinger",
+                    "content_sha256": "1" * 64,
+                },
+                {
+                    "url": "https://www.rittal.com/no-no/Selskap/Presse/Pressemeldinger/Blue_e_chiller",
+                    "title": "Ny Blue e+ Chiller for industri",
+                    "main_text_excerpt": "Rittal styrker nå sitt tilbud innen væskekjøling.",
+                    "content_sha256": "2" * 64,
+                },
+            ],
+        },
+    }
+
+    rec, metrics = fetch_company_news(profile, website_record)
+    assert rec["status"] == "available"
+    # Specific article URL preferred over archive index
+    assert rec["source_url"] == "https://www.rittal.com/no-no/Selskap/Presse/Pressemeldinger/Blue_e_chiller"
+    assert rec["content_sha256"] == "2" * 64
+    assert rec["value"]["captured_news_pages"] == 2
+
+
+def test_reviews_from_embedded_aggregate_rating() -> None:
+    profile = {"organisation_number": "999888777", "name": "HOTEL FJORD AS"}
+    website_record = {
+        "status": "available",
+        "source_url": "https://hotelfjord.no/",
+        "content_sha256": "7" * 64,
+        "retrieved_at": "2026-10-02T12:00:00Z",
+        "value": {
+            "final_url": "https://hotelfjord.no/",
+            "json_ld": [
+                {
+                    "@context": "https://schema.org",
+                    "@type": "LocalBusiness",
+                    "name": "Hotel Fjord",
+                    "aggregateRating": {
+                        "@type": "AggregateRating",
+                        "ratingValue": "4.8",
+                        "reviewCount": "128",
+                    },
+                }
+            ],
+            "pages": [],
+        },
+    }
+
+    rec, metrics = fetch_company_reviews(profile, website_record)
+    assert rec["status"] == "available"
+    assert rec["source_url"] == "https://hotelfjord.no/"
+    assert rec["value"]["source"] == "embedded_aggregate_rating"
+    assert rec["value"]["rating"] == 4.8
+    assert rec["value"]["review_count"] == 128
+
+
+def test_reviews_from_fagfolkguiden_mock() -> None:
+    profile = {"organisation_number": "988814415", "name": "TAKSTFORUM VEST AS"}
+    mock_html = b"""
+    <html>
+      <head><title>TAKSTFORUM VEST AS</title></head>
+      <body>
+        <h1>TAKSTFORUM VEST AS</h1>
+        <p>Org.nr: 988 814 415</p>
+        <p>Kvalitetsscore Mangelfull 24 Totalscore 24 / 100 Scoren beregnes basert p\xc3\xa5 profil-fullf\xc3\xb8ring</p>
+        <p>Google Reviews Se vurderingen fra Google</p>
+      </body>
+    </html>
+    """
+
+    with patch("urllib.request.urlopen") as mock_urlopen:
+        mock_response = MagicMock()
+        mock_response.status = 200
+        mock_response.read.return_value = mock_html
+        mock_urlopen.return_value.__enter__.return_value = mock_response
+
+        rec, metrics = fetch_company_reviews(profile, None)
+        assert rec["status"] == "available"
+        assert "takstforum-vest-as-988814415" in rec["source_url"]
+        assert rec["value"]["source"] == "fagfolkguiden_profile_score"
+        assert rec["value"]["score"] == 24
+        assert rec["value"]["scale"] == 100
+        assert len(rec["content_sha256"]) == 64
+
+
+def test_reviews_fagfolkguiden_identity_mismatch_rejected() -> None:
+    profile = {"organisation_number": "988814415", "name": "TAKSTFORUM VEST AS"}
+    # HTML does not contain exact org number or name
+    mismatched_html = b"""
+    <html>
+      <body>
+        <h1>ANNET SELSKAP AS</h1>
+        <p>Org.nr: 111 222 333</p>
+      </body>
+    </html>
+    """
+
+    with patch("urllib.request.urlopen") as mock_urlopen:
+        mock_response = MagicMock()
+        mock_response.status = 200
+        mock_response.read.return_value = mismatched_html
+        mock_urlopen.return_value.__enter__.return_value = mock_response
+
+        rec, metrics = fetch_company_reviews(profile, None)
+        # Must be rejected because reverse proof failed
+        assert rec["status"] == "not_found"
+        assert "No verified customer ratings" in rec["note"]

@@ -28,7 +28,10 @@ from norway_company_agent.batch import (
 )
 from norway_company_agent.evidence import utc_now
 from norway_company_agent.identity import apply_website_identity_gate
+from norway_company_agent.jobs import fetch_company_jobs
+from norway_company_agent.news import fetch_company_news
 from norway_company_agent.official import fetch_official_modules
+from norway_company_agent.reviews import fetch_company_reviews
 from norway_company_agent.website import fetch_company_website, fetch_website
 
 from eval.scorer import (
@@ -52,7 +55,7 @@ def run_eval(
     output_dir: str = "out/eval",
     gold_path: str = "eval/gold.jsonl",
     workers: int = 8,
-    modules: str = "registry,accounting_obligation,registry_live,financials,roles,group,locations,website",
+    modules: str = "registry,accounting_obligation,registry_live,financials,roles,group,locations,website,jobs,news,reviews",
 ) -> dict[str, Any]:
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -80,21 +83,41 @@ def run_eval(
                 profile[key] = annotations[profile["organisation_number"]][key]
 
     requested_modules = [m.strip() for m in modules.split(",") if m.strip()]
-    fetch_modules = set(requested_modules) - {"registry", "accounting_obligation", "website"}
+    fetch_modules = set(requested_modules) - {"registry", "accounting_obligation", "website", "jobs", "news", "reviews"}
 
     operations: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
+    fagfolk_cache = out.parent / "cache" / "fagfolkguiden"
 
     def enrich(profile: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         records, metrics = fetch_official_modules(profile["organisation_number"], fetch_modules)
         profile["evidence"].update(records)
+
         website_metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
+        jobs_metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
+        news_metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
+        reviews_metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
+
+        website_record = None
         if "website" in requested_modules:
             website_record, website_metrics = fetch_company_website(profile)
             profile["evidence"]["website"] = website_record
+
+        if "jobs" in requested_modules:
+            jobs_record, jobs_metrics = fetch_company_jobs(profile, website_record)
+            profile["evidence"]["jobs"] = jobs_record
+
+        if "news" in requested_modules:
+            news_record, news_metrics = fetch_company_news(profile, website_record)
+            profile["evidence"]["news"] = news_record
+
+        if "reviews" in requested_modules:
+            reviews_record, reviews_metrics = fetch_company_reviews(profile, website_record, cache_dir=fagfolk_cache)
+            profile["evidence"]["reviews"] = reviews_record
+
         metric = {
-            "requests": len(metrics) + website_metrics["requests"],
-            "bytes": sum(m.bytes_received for m in metrics) + website_metrics["bytes"],
-            "latencies_ms": [m.elapsed_ms for m in metrics] + website_metrics["latencies_ms"],
+            "requests": len(metrics) + website_metrics["requests"] + jobs_metrics["requests"] + news_metrics["requests"] + reviews_metrics["requests"],
+            "bytes": sum(m.bytes_received for m in metrics) + website_metrics["bytes"] + jobs_metrics["bytes"] + news_metrics["bytes"] + reviews_metrics["bytes"],
+            "latencies_ms": [m.elapsed_ms for m in metrics] + website_metrics["latencies_ms"] + jobs_metrics["latencies_ms"] + news_metrics["latencies_ms"] + reviews_metrics["latencies_ms"],
         }
         profile["run_metrics"] = metric
         return profile, metric
@@ -228,6 +251,11 @@ def main() -> None:
     parser.add_argument("--output-dir", default="out/eval", help="Directory for output files")
     parser.add_argument("--gold", default="eval/gold.jsonl", help="Path to gold labels JSONL")
     parser.add_argument("--workers", type=int, default=8, help="Number of worker threads")
+    parser.add_argument(
+        "--modules",
+        default="registry,accounting_obligation,registry_live,financials,roles,group,locations,website,jobs,news,reviews",
+        help="Comma-separated list of modules to evaluate",
+    )
     args = parser.parse_args()
 
     report = run_eval(
@@ -236,6 +264,7 @@ def main() -> None:
         output_dir=args.output_dir,
         gold_path=args.gold,
         workers=args.workers,
+        modules=args.modules,
     )
     if not report["validation"]["passed"]:
         sys.exit(1)

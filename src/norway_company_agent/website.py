@@ -33,7 +33,9 @@ SOCIAL_HOSTS = {
 PRIORITY_TERMS = (
     "om-oss", "om_oss", "about", "kontakt", "contact", "ledelse", "management",
     "team", "people", "locations", "lokasjoner", "avdelinger", "butikker",
-    "news", "press", "aktuelt", "nyheter",
+    "karriere", "career", "careers", "jobb", "ledige-stillinger", "stillinger", "jobs", "vacancies",
+    "nyheter", "news", "aktuelt", "presse", "press", "blog", "artikler", "pressemeldinger",
+    "omtale", "omtaler", "anmeldelser", "referanser", "reviews",
 )
 
 
@@ -186,7 +188,7 @@ def normalize_social_url(url: str) -> dict[str, str] | None:
     return {"platform": platform, "url": f"https://{canonical_host}/{'/'.join(parts)}"}
 
 
-def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 4) -> list[str]:
+def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 6) -> list[str]:
     base = urllib.parse.urlparse(base_url)
     candidates: dict[str, int] = {}
     for anchor in soup.select("a[href]"):
@@ -229,11 +231,22 @@ def _fetch_secondary_page(url: str, *, homepage_domain: str, timeout: float, max
         )
         identity_text = " ".join(node.get_text(" ", strip=True) for node in identity_nodes)
         identity_text = " ".join(identity_text.split())[:3000]
+        json_ld_items: list[dict[str, Any]] = []
+        for script_tag in page_soup.find_all("script", attrs={"type": "application/ld+json"}):
+            try:
+                parsed_ld = json.loads(script_tag.string or script_tag.get_text() or "{}")
+                if isinstance(parsed_ld, list):
+                    json_ld_items.extend(item for item in parsed_ld if isinstance(item, dict))
+                elif isinstance(parsed_ld, dict):
+                    json_ld_items.append(parsed_ld)
+            except Exception:
+                pass
         page = {
             "url": final_url,
             "title": page_soup.title.get_text(" ", strip=True)[:500] if page_soup.title else "",
             "main_text_excerpt": page_text[:5000],
             "identity_text_excerpt": identity_text,
+            "json_ld": json_ld_items,
             "content_sha256": __import__("hashlib").sha256(raw).hexdigest(),
         }
         return page, _social_links(final_url, page_soup), 2, len(raw), elapsed, None
@@ -302,6 +315,16 @@ def fetch_website(url: str | None, *, timeout: float = 15.0, max_bytes: int = 2_
         )
         identity_text = " ".join(node.get_text(" ", strip=True) for node in identity_nodes)
         identity_text = " ".join(identity_text.split())[:3000]
+        json_ld_items: list[dict[str, Any]] = []
+        for script_tag in soup.find_all("script", attrs={"type": "application/ld+json"}):
+            try:
+                parsed_ld = json.loads(script_tag.string or script_tag.get_text() or "{}")
+                if isinstance(parsed_ld, list):
+                    json_ld_items.extend(item for item in parsed_ld if isinstance(item, dict))
+                elif isinstance(parsed_ld, dict):
+                    json_ld_items.append(parsed_ld)
+            except Exception:
+                pass
         value = {
             "requested_url": normalized,
             "final_url": final_url,
@@ -310,12 +333,13 @@ def fetch_website(url: str | None, *, timeout: float = 15.0, max_bytes: int = 2_
             "description": description[:2000],
             "main_text_excerpt": text[:5000],
             "identity_text_excerpt": identity_text,
+            "json_ld": json_ld_items,
             "social_links": _social_links(final_url, soup),
             "structured_organisations": _jsonld_organisations(structured),
             "content_sha256": __import__("hashlib").sha256(raw).hexdigest(),
             "extraction_state": _extraction_state(text, soup),
         }
-        pages = [{"url": final_url, "title": title[:500], "main_text_excerpt": text[:5000], "identity_text_excerpt": identity_text, "content_sha256": value["content_sha256"]}]
+        pages = [{"url": final_url, "title": title[:500], "main_text_excerpt": text[:5000], "identity_text_excerpt": identity_text, "json_ld": json_ld_items, "content_sha256": value["content_sha256"]}]
         social = value["social_links"]
         crawl_errors = []
         requests = 2
