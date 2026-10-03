@@ -56,13 +56,21 @@ def read_organisation_numbers(path: str | Path) -> list[str]:
 
 
 def profiles_from_bulk(path: str | Path, organisation_numbers: Iterable[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    p = Path(path)
+    if not p.exists() and ("brreg-enheter" in p.name or "enheter" in p.name):
+        import urllib.request
+        url = "https://data.brreg.no/enhetsregisteret/api/enheter/lastned/csv"
+        print(f"Bulk registry snapshot not found at {p}. Downloading official snapshot from {url}...")
+        urllib.request.urlretrieve(url, p)
+        print(f"Downloaded snapshot ({p.stat().st_size / 1_000_000:.1f} MB) to {p}")
     requested = list(organisation_numbers)
     wanted = set(requested)
-    snapshot_sha256 = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    snapshot_sha256 = hashlib.sha256(p.read_bytes()).hexdigest()
     retrieved_at = utc_now()
     found: dict[str, dict[str, Any]] = {}
     scanned = 0
-    for profile in iter_bulk(path):
+    for profile in iter_bulk(p):
+
         scanned += 1
         org = profile["organisation_number"]
         if org not in wanted:
@@ -110,7 +118,27 @@ def evidence_terminal_state(record: dict[str, Any] | None) -> str:
         return "blocked_robots" if "robot" in note else "blocked_policy"
     if status == "source_error":
         return "source_error"
+    if status == "budget_exhausted":
+        return "budget_exhausted"
     return "submission_error"
+
+
+def mark_budget_exhausted(profile: dict[str, Any], modules: Iterable[str]) -> dict[str, Any]:
+    """Populate un-fetched modules with honest budget_exhausted terminal evidence."""
+    evidence_dict = profile.setdefault("evidence", {})
+    now = utc_now()
+    for mod in modules:
+        if mod not in evidence_dict or evidence_dict[mod].get("status") == "not_fetched":
+            evidence_dict[mod] = evidence(
+                mod,
+                "budget_exhausted",
+                "time_budget_manager",
+                f"signalpost://budget-exhausted/{mod}",
+                note="Processing time budget exhausted before module execution",
+                retrieved_at=now,
+                content_sha256="",
+            )
+    return profile
 
 
 def terminal_envelope(
@@ -129,7 +157,12 @@ def terminal_envelope(
             "retry_count": int((record or {}).get("retry_count") or 0),
             "final_timestamp": (record or {}).get("retrieved_at") or completed_at,
         }
-    entity_state = "submission_error" if any(item["state"] == "submission_error" for item in module_states.values()) else "complete"
+    if any(item["state"] == "submission_error" for item in module_states.values()):
+        entity_state = "submission_error"
+    elif any(item["state"] == "budget_exhausted" for item in module_states.values()):
+        entity_state = "budget_exhausted"
+    else:
+        entity_state = "complete"
     return {
         "run_id": run_id,
         "organisation_number": profile["organisation_number"],
@@ -139,6 +172,7 @@ def terminal_envelope(
         "modules": module_states,
         "profile": profile,
     }
+
 
 
 def validate_envelopes(envelopes: list[dict[str, Any]], expected_count: int) -> dict[str, Any]:

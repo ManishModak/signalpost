@@ -91,7 +91,7 @@ def _robots_allowed(url: str, timeout: float) -> bool:
     parser.set_url(robots_url)
     try:
         request = urllib.request.Request(robots_url, headers={"User-Agent": USER_AGENT})
-        with SAFE_OPENER.open(request, timeout=timeout) as response:
+        with SAFE_OPENER.open(request, timeout=min(2.5, timeout)) as response:
             parser.parse(response.read().decode("utf-8", errors="replace").splitlines())
         return parser.can_fetch(USER_AGENT, url)
     except Exception:
@@ -99,6 +99,7 @@ def _robots_allowed(url: str, timeout: float) -> bool:
         # the URL and can route uncertain domains to review. For this bounded homepage POC, allow one
         # ordinary GET when robots.txt is absent rather than crawl deeper.
         return True
+
 
 
 def _social_links(base_url: str, soup: BeautifulSoup) -> list[dict[str, str]]:
@@ -387,10 +388,11 @@ def fetch_website(url: str | None, *, timeout: float = 15.0, max_bytes: int = 2_
 def fetch_company_website(
     profile: dict[str, Any],
     *,
-    timeout: float = 10.0,
+    timeout: float = 4.5,
     max_bytes: int = 2_000_000,
-    max_candidates: int = 5,
+    max_candidates: int = 3,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+
     """Discover and verify company website through prioritized candidate probing and reverse proof.
 
     Candidates are evaluated in priority order:

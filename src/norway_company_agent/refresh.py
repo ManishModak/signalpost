@@ -75,3 +75,21 @@ def diff_datasets(previous: list[dict[str, Any]], current: list[dict[str, Any]])
         for org in sorted(old_by_org)
         for change in diff_profile(old_by_org[org], new_by_org[org])
     ]
+
+
+def apply_refresh_with_history(previous: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """Merge current profile with previous profile, retaining prior evidence and recording typed changes."""
+    import copy
+    changes = diff_profile(previous, current)
+    refreshed = copy.deepcopy(current)
+    history = list(previous.get("evidence_history", []))
+    if changes:
+        history.append({
+            "timestamp": previous.get("completed_at") or previous.get("retrieved_at") or previous.get("evidence", {}).get("registry", {}).get("retrieved_at"),
+            "changes": changes,
+            "prior_evidence": copy.deepcopy(previous.get("evidence", {})),
+        })
+    refreshed["evidence_history"] = history
+    refreshed["detected_changes"] = changes
+    return refreshed
+

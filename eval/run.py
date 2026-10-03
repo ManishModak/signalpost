@@ -11,6 +11,7 @@ import argparse
 import json
 import re
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -21,12 +22,15 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
 from norway_company_agent.batch import (
+    mark_budget_exhausted,
+    profile_complete_for_modules,
     profiles_from_bulk,
     read_organisation_inputs,
     terminal_envelope,
     validate_envelopes,
 )
 from norway_company_agent.evidence import utc_now
+
 from norway_company_agent.identity import apply_website_identity_gate
 from norway_company_agent.jobs import fetch_company_jobs
 from norway_company_agent.news import fetch_company_news
@@ -60,17 +64,26 @@ def run_eval(
     gold_path: str = "eval/gold.jsonl",
     workers: int = 8,
     modules: str = "registry,accounting_obligation,registry_live,financials,roles,group,locations,website,jobs,news,reviews",
+    deadline_seconds: float | None = None,
+    checkpoint_file: str | None = None,
+    resume: bool = False,
 ) -> dict[str, Any]:
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    if set_name in {"dev", "holdout"}:
+    if (ROOT / "eval" / f"{set_name}.jsonl").exists():
         set_file = ROOT / "eval" / f"{set_name}.jsonl"
-    else:
+        set_key = set_name
+    elif Path(set_name).exists():
         set_file = Path(set_name)
+        set_key = set_file.stem
+    else:
+        set_file = ROOT / "eval" / f"{set_name}.jsonl"
+        set_key = set_name
 
     if not set_file.exists():
         raise FileNotFoundError(f"Evaluation set file not found: {set_file}")
+
 
     organisation_inputs = read_organisation_inputs(set_file)
     orgs = [item["organisation_number"] for item in organisation_inputs]
@@ -129,21 +142,63 @@ def run_eval(
         profile["run_metrics"] = metric
         return profile, metric
 
+    checkpoint_path = Path(checkpoint_file) if checkpoint_file else (out / f"{set_key}-checkpoint.jsonl")
+    checkpoint_lock = threading.Lock()
+
+    def save_checkpoint(prof: dict[str, Any]) -> None:
+        with checkpoint_lock:
+            with checkpoint_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(prof, ensure_ascii=False, separators=(",", ":")) + "\n")
+
     state: dict[str, dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(enrich, profile): profile["organisation_number"] for profile in profiles}
-        for future in as_completed(futures):
-            profile, metric = future.result()
-            state[profile["organisation_number"]] = profile
-            operations["requests"] += metric["requests"]
-            operations["bytes"] += metric["bytes"]
-            operations["latencies_ms"].extend(metric["latencies_ms"])
+    if resume and checkpoint_path.exists():
+        prior_rows = [json.loads(line) for line in checkpoint_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        for item in prior_rows:
+            org = item.get("organisation_number")
+            if org in orgs and profile_complete_for_modules(item, requested_modules):
+                state[org] = item
+        print(f"Resumed {len(state)}/{expected_count} completed profiles from {checkpoint_path}")
+
+    deadline_time = (start_time + deadline_seconds) if deadline_seconds is not None else None
+
+    def handle_budget_exhausted(profile: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        mark_budget_exhausted(profile, requested_modules)
+        profile["synthesis"] = synthesize_company_profile(profile)
+        metric = {"requests": 0, "bytes": 0, "latencies_ms": []}
+        profile["run_metrics"] = metric
+        return profile, metric
+
+    pending = [p for p in profiles if p["organisation_number"] not in state]
+    if pending:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {}
+            for profile in pending:
+                if deadline_time and time.monotonic() >= deadline_time:
+                    prof, met = handle_budget_exhausted(profile)
+                    state[prof["organisation_number"]] = prof
+                    save_checkpoint(prof)
+                else:
+                    fut = pool.submit(enrich, profile)
+                    futures[fut] = profile
+
+            for future in as_completed(futures):
+                profile = futures[future]
+                try:
+                    prof, metric = future.result()
+                except Exception:
+                    prof, metric = handle_budget_exhausted(profile)
+                state[prof["organisation_number"]] = prof
+                operations["requests"] += metric["requests"]
+                operations["bytes"] += metric["bytes"]
+                operations["latencies_ms"].extend(metric["latencies_ms"])
+                save_checkpoint(prof)
+
 
     completed_at = utc_now()
     total_elapsed_s = time.monotonic() - start_time
 
     ordered_profiles = [state[org] for org in orgs]
-    run_id = f"eval-{set_name}-{int(time.time())}"
+    run_id = f"eval-{set_key}-{int(time.time())}"
     envelopes = [
         terminal_envelope(profile, run_id=run_id, modules=requested_modules, started_at=started_at, completed_at=completed_at)
         for profile in ordered_profiles
@@ -151,15 +206,16 @@ def run_eval(
 
     validation = validate_envelopes(envelopes, expected_count)
 
-    profiles_output = out / f"{set_name}-profiles.jsonl"
-    envelopes_output = out / f"{set_name}-envelopes.jsonl"
+    profiles_output = out / f"{set_key}-profiles.jsonl"
+    envelopes_output = out / f"{set_key}-envelopes.jsonl"
     write_jsonl(profiles_output, ordered_profiles)
     write_jsonl(envelopes_output, envelopes)
 
     # Generate self-contained responsive HTML viewer
-    viewer_output = out / f"{set_name}-viewer.html"
-    generate_html_viewer(envelopes, viewer_output, title=f"Signalpost Intelligence Viewer — {set_name.upper()}")
+    viewer_output = out / f"{set_key}-viewer.html"
+    generate_html_viewer(envelopes, viewer_output, title=f"Signalpost Intelligence Viewer — {set_key.upper()}")
     generate_html_viewer(envelopes, out / "viewer.html", title="Signalpost Intelligence Viewer")
+
 
     latencies = sorted(operations.pop("latencies_ms"))
     p50_ms = latencies[len(latencies) // 2] if latencies else 0.0
@@ -215,7 +271,7 @@ def run_eval(
 
     report = {
         "run_id": run_id,
-        "set": set_name,
+        "set": set_key,
         "expected_count": expected_count,
         "emitted_envelopes": len(envelopes),
         "validation": validation,
@@ -227,8 +283,9 @@ def run_eval(
         "proxy_score": proxy_score,
     }
 
-    report_path = out / f"{set_name}-report.json"
+    report_path = out / f"{set_key}-report.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
 
     # Print summary table
     print("\n" + "=" * 60)
@@ -277,6 +334,9 @@ def main() -> None:
         default="registry,accounting_obligation,registry_live,financials,roles,group,locations,website,jobs,news,reviews",
         help="Comma-separated list of modules to evaluate",
     )
+    parser.add_argument("--deadline-seconds", type=float, default=None, help="Global wall-clock deadline budget in seconds")
+    parser.add_argument("--checkpoint-file", default=None, help="Path to checkpoint JSONL file")
+    parser.add_argument("--resume", action="store_true", help="Resume from checkpoint file if present")
     args = parser.parse_args()
 
     report = run_eval(
@@ -286,9 +346,13 @@ def main() -> None:
         gold_path=args.gold,
         workers=args.workers,
         modules=args.modules,
+        deadline_seconds=args.deadline_seconds,
+        checkpoint_file=args.checkpoint_file,
+        resume=args.resume,
     )
     if not report["validation"]["passed"]:
         sys.exit(1)
+
 
 
 if __name__ == "__main__":
