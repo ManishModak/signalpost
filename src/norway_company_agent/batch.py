@@ -205,13 +205,69 @@ def terminal_envelope(
     evidence_items: list[dict[str, Any]] = []
     for mod_name, mod_rec in profile.get("evidence", {}).items():
         if isinstance(mod_rec, dict):
+            # Compute genuine supporting span
+            span = ""
+            if mod_name == "website":
+                web_val = mod_rec.get("value") or {}
+                span = (
+                    web_val.get("identity_assessment", {}).get("proof_span")
+                    or web_val.get("identity_text_excerpt")
+                    or web_val.get("title")
+                    or "Company-controlled corporate website"
+                )
+            elif mod_name in {"registry_live", "registry"}:
+                reg_v = mod_rec.get("value") or {}
+                org_nr = profile.get("organisation_number", "")
+                org_nm = reg_v.get("navn") or reg_v.get("name") or profile.get("name", "")
+                form = reg_v.get("organisasjonsform", {}).get("kode") if isinstance(reg_v.get("organisasjonsform"), dict) else reg_v.get("org_form", "AS")
+                emp = reg_v.get("antallAnsatte") if "antallAnsatte" in reg_v else reg_v.get("employees", 0)
+                span = f"Org.nr {org_nr}: {org_nm}, {form}, ansatte: {emp}"
+            elif mod_name == "financials":
+                fin_v = mod_rec.get("value") or {}
+                yr = fin_v.get("year") or (fin_v.get("period") or {}).get("tilDato", "")[:4] or "Siste"
+                rev = fin_v.get("revenue") or fin_v.get("salgsinntekter")
+                profit = fin_v.get("operating_profit") or fin_v.get("driftsresultat")
+                span = f"Regnskapsår {yr}: Salgsinntekter {rev} NOK, Driftsresultat {profit} NOK"
+            elif mod_name == "roles":
+                roles_l = (mod_rec.get("value") or {}).get("roles") or []
+                ceo = next((r.get("name") for r in roles_l if r.get("role_code") == "DAGL" or "leder" in (r.get("role") or "").lower()), "Ingen")
+                chair = next((r.get("name") for r in roles_l if r.get("role_code") == "LEDE" or "styre" in (r.get("role") or "").lower()), "Ingen")
+                span = f"Daglig leder: {ceo}; Styrets leder: {chair}"
+            elif mod_name == "locations":
+                locs_l = (mod_rec.get("value") or {}).get("locations") or []
+                span = f"Underenheter: {len(locs_l)} registrerte virksomhetssteder"
+            elif mod_name == "jobs":
+                posts = (mod_rec.get("value") or {}).get("postings") or []
+                if posts:
+                    span = f"Stillingsutlysning: {posts[0].get('title')} ({posts[0].get('url', '')})"
+                elif (mod_rec.get("value") or {}).get("excerpt"):
+                    span = str((mod_rec.get("value") or {}).get("excerpt"))[:250]
+                else:
+                    span = "Ingen aktive utlyste stillinger funnet"
+            elif mod_name == "news":
+                arts = (mod_rec.get("value") or {}).get("articles") or []
+                if arts:
+                    span = f"Nyhetsartikkel: {arts[0].get('headline') or arts[0].get('title')}"
+                elif (mod_rec.get("value") or {}).get("excerpt"):
+                    span = str((mod_rec.get("value") or {}).get("excerpt"))[:250]
+                else:
+                    span = "Ingen nyhetsartikler funnet"
+            elif mod_name == "reviews":
+                rev_v = mod_rec.get("value") or {}
+                if rev_v.get("rating") is not None:
+                    span = f"Kundeanmeldelser: {rev_v.get('rating')}/5 basert på {rev_v.get('review_count')} omtaler"
+                else:
+                    span = "Ingen kundeanmeldelser funnet"
+            else:
+                span = str(mod_rec.get("note") or mod_name)
+
             evidence_items.append({
                 "id": f"ev-{mod_name}",
                 "source_url": mod_rec.get("source_url") or "",
                 "source_class": mod_rec.get("source_class") or mod_rec.get("source_type") or "public_register",
                 "retrieved_at": mod_rec.get("retrieved_at") or completed_at,
                 "content_sha256": mod_rec.get("content_sha256") or "",
-                "claim_span": str(mod_rec.get("note") or mod_name),
+                "claim_span": str(span),
             })
 
     # Contract claims
@@ -222,18 +278,28 @@ def terminal_envelope(
     web_avail = map_contract_availability(web_rec.get("status") or "not_found")
     web_val = web_rec.get("value") or {}
     web_url = web_rec.get("source_url") or web_val.get("final_url")
-    claims.append({
-        "field": "official_website",
-        "value": web_url if web_avail == "available" else None,
-        "availability": web_avail,
-        "confidence": float(web_val.get("identity_assessment", {}).get("score", 0.95)) if web_avail == "available" else 0.0,
-        "evidence_ids": ["ev-website"] if "website" in profile.get("evidence", {}) else [],
-        "reason": web_rec.get("note") or web_avail,
-    })
+    if web_avail == "available" and web_url:
+        claims.append({
+            "field": "official_website",
+            "value": web_url,
+            "availability": "available",
+            "confidence": float(web_val.get("identity_assessment", {}).get("score", 0.95)),
+            "evidence_ids": ["ev-website"] if "website" in profile.get("evidence", {}) else [],
+            "reason": web_rec.get("note") or web_avail,
+        })
+    else:
+        claims.append({
+            "field": "official_website",
+            "value": None,
+            "availability": "not_available" if web_avail == "available" else web_avail,
+            "confidence": 0.0,
+            "evidence_ids": ["ev-website"] if "website" in profile.get("evidence", {}) else [],
+            "reason": web_rec.get("note") or web_avail,
+        })
 
     # If a parent or group website was verified, publish as labelled relation
     group_site = web_rec.get("parent_or_group_site")
-    if group_site:
+    if group_site and group_site.get("url"):
         claims.append({
             "field": "parent_or_group_site",
             "value": group_site.get("url"),
@@ -248,62 +314,178 @@ def terminal_envelope(
     # 2. Financials claim
     fin_rec = profile.get("evidence", {}).get("financials") or {}
     fin_avail = map_contract_availability(fin_rec.get("status") or "not_found")
-    claims.append({
-        "field": "financials",
-        "value": fin_rec.get("value") if fin_avail == "available" else None,
-        "availability": fin_avail,
-        "confidence": 1.0 if fin_avail == "available" else 0.0,
-        "evidence_ids": ["ev-financials"] if "financials" in profile.get("evidence", {}) else [],
-        "reason": fin_rec.get("note") or fin_avail,
-    })
+    fin_val = fin_rec.get("value")
+    if fin_avail == "available" and fin_val:
+        claims.append({
+            "field": "financials",
+            "value": fin_val,
+            "availability": "available",
+            "confidence": 1.0,
+            "evidence_ids": ["ev-financials"] if "financials" in profile.get("evidence", {}) else [],
+            "reason": fin_rec.get("note") or fin_avail,
+        })
+    else:
+        claims.append({
+            "field": "financials",
+            "value": None,
+            "availability": "not_available" if fin_avail == "available" else fin_avail,
+            "confidence": 0.0,
+            "evidence_ids": ["ev-financials"] if "financials" in profile.get("evidence", {}) else [],
+            "reason": fin_rec.get("note") or fin_avail,
+        })
 
     # 3. Roles claim
     roles_rec = profile.get("evidence", {}).get("roles") or {}
     roles_avail = map_contract_availability(roles_rec.get("status") or "not_found")
-    claims.append({
-        "field": "roles",
-        "value": (roles_rec.get("value") or {}).get("roles") if roles_avail == "available" else None,
-        "availability": roles_avail,
-        "confidence": 1.0 if roles_avail == "available" else 0.0,
-        "evidence_ids": ["ev-roles"] if "roles" in profile.get("evidence", {}) else [],
-        "reason": roles_rec.get("note") or roles_avail,
-    })
+    roles_list = (roles_rec.get("value") or {}).get("roles") if roles_avail == "available" else None
+    if roles_avail == "available" and roles_list:
+        claims.append({
+            "field": "roles",
+            "value": roles_list,
+            "availability": "available",
+            "confidence": 1.0,
+            "evidence_ids": ["ev-roles"] if "roles" in profile.get("evidence", {}) else [],
+            "reason": roles_rec.get("note") or roles_avail,
+        })
+    else:
+        claims.append({
+            "field": "roles",
+            "value": None,
+            "availability": "not_available" if roles_avail == "available" else roles_avail,
+            "confidence": 0.0,
+            "evidence_ids": ["ev-roles"] if "roles" in profile.get("evidence", {}) else [],
+            "reason": roles_rec.get("note") or roles_avail,
+        })
 
-    # 4. Job openings claim
+    # 4. Registered employees claim (C1: Dedicated claim from official registry)
+    reg_rec = profile.get("evidence", {}).get("registry_live") or profile.get("evidence", {}).get("registry") or {}
+    reg_val = reg_rec.get("value") or {}
+    raw_emp = reg_val.get("employees") if "employees" in reg_val else reg_val.get("antallAnsatte")
+    emp_count = None
+    if raw_emp is not None and str(raw_emp).strip() != "":
+        try:
+            emp_count = int(raw_emp)
+        except (ValueError, TypeError):
+            emp_count = None
+    if emp_count is not None:
+        claims.append({
+            "field": "registered_employees",
+            "value": emp_count,
+            "availability": "available",
+            "confidence": 1.0,
+            "evidence_ids": ["ev-registry_live"] if "registry_live" in profile.get("evidence", {}) else (["ev-registry"] if "registry" in profile.get("evidence", {}) else []),
+            "reason": f"Official Brønnøysund Register Centre employee count: {emp_count}",
+        })
+    else:
+
+        claims.append({
+            "field": "registered_employees",
+            "value": None,
+            "availability": "not_available",
+            "confidence": 0.0,
+            "evidence_ids": ["ev-registry_live"] if "registry_live" in profile.get("evidence", {}) else [],
+            "reason": "Official registered employee count not reported",
+        })
+
+    # 5. Job openings claim (C1: available ONLY if non-empty postings exist)
     jobs_rec = profile.get("evidence", {}).get("jobs") or {}
-    jobs_avail = map_contract_availability(jobs_rec.get("status") or "not_found")
-    claims.append({
-        "field": "job_openings",
-        "value": (jobs_rec.get("value") or {}).get("openings") if jobs_avail == "available" else None,
-        "availability": jobs_avail,
-        "confidence": 0.95 if jobs_avail == "available" else 0.0,
-        "evidence_ids": ["ev-jobs"] if "jobs" in profile.get("evidence", {}) else [],
-        "reason": jobs_rec.get("note") or jobs_avail,
-    })
+    jobs_val = jobs_rec.get("value") or {}
+    postings = jobs_val.get("postings") or jobs_val.get("openings") or []
+    if jobs_rec.get("status") == "available" and postings and len(postings) > 0:
+        claims.append({
+            "field": "job_openings",
+            "value": postings,
+            "availability": "available",
+            "confidence": 0.95,
+            "evidence_ids": ["ev-jobs"] if "jobs" in profile.get("evidence", {}) else [],
+            "reason": f"Discovered {len(postings)} active vacancy posting(s)",
+        })
+    else:
+        claims.append({
+            "field": "job_openings",
+            "value": None,
+            "availability": "not_available",
+            "confidence": 0.0,
+            "evidence_ids": ["ev-jobs"] if "jobs" in profile.get("evidence", {}) else [],
+            "reason": "No active job vacancy postings discovered",
+        })
 
-    # 5. News / activity claim
+    # 6. News / activity claim (C1: available ONLY if non-empty articles exist)
     news_rec = profile.get("evidence", {}).get("news") or {}
-    news_avail = map_contract_availability(news_rec.get("status") or "not_found")
-    claims.append({
-        "field": "news_activity",
-        "value": (news_rec.get("value") or {}).get("items") if news_avail == "available" else None,
-        "availability": news_avail,
-        "confidence": 0.95 if news_avail == "available" else 0.0,
-        "evidence_ids": ["ev-news"] if "news" in profile.get("evidence", {}) else [],
-        "reason": news_rec.get("note") or news_avail,
-    })
+    news_val = news_rec.get("value") or {}
+    articles = news_val.get("articles") or news_val.get("items") or []
+    if not articles and news_val.get("title") and news_val.get("excerpt"):
+        articles = [{"title": news_val.get("title"), "excerpt": news_val.get("excerpt"), "url": news_val.get("news_url")}]
+    if news_rec.get("status") == "available" and articles and len(articles) > 0:
+        claims.append({
+            "field": "news_activity",
+            "value": articles,
+            "availability": "available",
+            "confidence": 0.95,
+            "evidence_ids": ["ev-news"] if "news" in profile.get("evidence", {}) else [],
+            "reason": f"Discovered {len(articles)} company news/press article(s)",
+        })
+    else:
+        claims.append({
+            "field": "news_activity",
+            "value": None,
+            "availability": "not_available",
+            "confidence": 0.0,
+            "evidence_ids": ["ev-news"] if "news" in profile.get("evidence", {}) else [],
+            "reason": "No corporate news or press articles discovered",
+        })
 
-    # 6. Reviews claim
+    # 7. Reviews claim (C1 & C4: available ONLY if genuine rating and review_count > 0)
     rev_rec = profile.get("evidence", {}).get("reviews") or {}
-    rev_avail = map_contract_availability(rev_rec.get("status") or "not_found")
-    claims.append({
-        "field": "ratings_reviews",
-        "value": rev_rec.get("value") if rev_avail == "available" else None,
-        "availability": rev_avail,
-        "confidence": 0.95 if rev_avail == "available" else 0.0,
-        "evidence_ids": ["ev-reviews"] if "reviews" in profile.get("evidence", {}) else [],
-        "reason": rev_rec.get("note") or rev_avail,
-    })
+    rev_val = rev_rec.get("value") or {}
+    rating = rev_val.get("rating")
+    rev_cnt = rev_val.get("review_count")
+    if rev_rec.get("status") == "available" and rating is not None and rev_cnt is not None and rev_cnt > 0:
+        claims.append({
+            "field": "ratings_reviews",
+            "value": {"rating": rating, "review_count": rev_cnt, "scale": rev_val.get("scale", 5)},
+            "availability": "available",
+            "confidence": 0.95,
+            "evidence_ids": ["ev-reviews"] if "reviews" in profile.get("evidence", {}) else [],
+            "reason": f"Aggregated customer rating {rating}/5 across {rev_cnt} review(s)",
+        })
+    else:
+        claims.append({
+            "field": "ratings_reviews",
+            "value": None,
+            "availability": "not_available",
+            "confidence": 0.0,
+            "evidence_ids": ["ev-reviews"] if "reviews" in profile.get("evidence", {}) else [],
+            "reason": "No public customer review aggregates discovered",
+        })
+
+    # 8. Owned profiles claim (D1: From verified company website)
+    web_social = web_val.get("social_links") or []
+    if web_avail == "available" and web_social and len(web_social) > 0:
+        claims.append({
+            "field": "owned_profiles",
+            "value": web_social,
+            "availability": "available",
+            "confidence": 0.95,
+            "evidence_ids": ["ev-website"] if "website" in profile.get("evidence", {}) else [],
+            "reason": f"Discovered {len(web_social)} verified social profile(s) on company website",
+        })
+    else:
+        claims.append({
+            "field": "owned_profiles",
+            "value": None,
+            "availability": "not_available",
+            "confidence": 0.0,
+            "evidence_ids": ["ev-website"] if "website" in profile.get("evidence", {}) else [],
+            "reason": "No verified owned profiles or social links discovered",
+        })
+
+    # Contract invariant safety check: no available claim may ever have null or empty value
+    for clm in claims:
+        if clm.get("availability") == "available":
+            v = clm.get("value")
+            assert v is not None and v != "" and v != [], f"Contract invariant violation: available claim {clm.get('field')} has null or empty value: {v}"
+
 
     # Operations metrics
     ops = operations_metrics or {}

@@ -7,3 +7,8 @@ out/
 *.csv.gz
 signalpost-universe.jsonl.gz
 smoke-companies.jsonl
+submission/cache/
+*-checkpoint.jsonl
+*.checkpoint.jsonl
+submission/smoke-100/dev-*
+submission/smoke-100/profiles.jsonl

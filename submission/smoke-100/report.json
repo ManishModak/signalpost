@@ -1,5 +1,5 @@
 {
-  "run_id": "eval-dev-1791038052",
+  "run_id": "eval-dev-1791046270",
   "set": "dev",
   "expected_count": 100,
   "emitted_envelopes": 100,
@@ -19,11 +19,11 @@
     "invalid_contract_availabilities": []
   },
   "operations": {
-    "requests": 907,
-    "bytes": 23887579,
-    "p50_ms": 1750,
-    "p95_ms": 5981,
-    "total_runtime_s": 288.13,
+    "requests": 0,
+    "bytes": 0,
+    "p50_ms": 0.0,
+    "p95_ms": 0.0,
+    "total_runtime_s": 0.96,
     "third_party_cost_usd": 0.0
   },
   "coverage": {
@@ -45,28 +45,28 @@
       "rate": 0.73
     },
     "verified_website": {
-      "covered": 5,
-      "rate": 0.05
+      "covered": 9,
+      "rate": 0.09
     },
     "owned_profiles": {
+      "covered": 3,
+      "rate": 0.03
+    },
+    "workforce_jobs": {
+      "covered": 0,
+      "rate": 0.0
+    },
+    "news_activity": {
       "covered": 2,
       "rate": 0.02
     },
-    "workforce_jobs": {
-      "covered": 10,
-      "rate": 0.1
-    },
-    "news_activity": {
-      "covered": 1,
-      "rate": 0.01
-    },
     "ratings_reviews": {
-      "covered": 11,
-      "rate": 0.11
+      "covered": 0,
+      "rate": 0.0
     },
-    "claims_total": 635,
-    "claims_with_complete_evidence": 635,
-    "evidence_completeness_rate": 1.0
+    "claims_total": 230,
+    "claims_with_complete_evidence": 224,
+    "evidence_completeness_rate": 0.9739
   },
   "synthesis": {
     "score": 12.0,
@@ -84,27 +84,27 @@
   },
   "wrong_company_count": 0,
   "proxy_score": {
-    "total_score": 56.54,
-    "measured_recall": 16.14,
-    "audited_precision": 30.0,
+    "total_score": 46.13,
+    "measured_recall": 15.42,
+    "audited_precision": 20.31,
     "baseline_synthesis": 7.2,
     "baseline_ux": 3.2,
     "qualified": false,
     "qualification_bar": 65.0,
     "breakdown": {
       "recall_and_coverage": {
-        "score": 16.14,
+        "score": 15.42,
         "max": 50.0,
         "foundation": 14.19,
-        "external_recall": 1.95
+        "external_recall": 1.23
       },
       "precision_and_evidence": {
-        "score": 30.0,
+        "score": 20.31,
         "max": 30.0,
-        "audited_claims": 65,
-        "supported_claims": 65,
-        "audited_precision_rate": 1.0,
-        "evidence_completeness_rate": 1.0,
+        "audited_claims": 82,
+        "supported_claims": 57,
+        "audited_precision_rate": 0.6951,
+        "evidence_completeness_rate": 0.9739,
         "wrong_company_count": 0
       },
       "synthesis": {

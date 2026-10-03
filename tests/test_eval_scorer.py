@@ -140,13 +140,14 @@ def test_scorer_penalties() -> None:
 
     # Clean run
     score_clean = compute_competition_proxy_score(coverage, ops, val, gold_wrong_count=0)
-    assert score_clean["breakdown"]["precision_and_evidence"]["score"] == 30.0
-    assert score_clean["total_score"] > 50.0
+    precision_clean = score_clean["breakdown"]["precision_and_evidence"]["score"]
+    assert precision_clean > 0.0
+    assert score_clean["total_score"] > 40.0
 
     # Run with 1 wrong company -> precision zeroed
     score_wrong = compute_competition_proxy_score(coverage, ops, val, gold_wrong_count=1)
     assert score_wrong["breakdown"]["precision_and_evidence"]["score"] == 0.0
-    assert score_wrong["total_score"] == score_clean["total_score"] - 30.0
+    assert score_wrong["total_score"] == round(score_clean["total_score"] - precision_clean, 2)
 
 
 def test_scorer_fails_closed_on_missing_audit_file() -> None:

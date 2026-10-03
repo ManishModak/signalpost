@@ -31,12 +31,14 @@ SOCIAL_HOSTS = {
     "tiktok.com": "tiktok",
 }
 PRIORITY_TERMS = (
-    "om-oss", "om_oss", "about", "kontakt", "contact", "ledelse", "management",
+    "om-oss", "om_oss", "omoss", "om_bet", "about", "kontakt", "contact", "kontakt-oss", "kontakt_oss", "kontaktoss",
+    "personvern", "privacy", "vilkar", "terms", "legal", "ledelse", "management",
     "team", "people", "locations", "lokasjoner", "avdelinger", "butikker",
     "karriere", "career", "careers", "jobb", "ledige-stillinger", "stillinger", "jobs", "vacancies",
     "nyheter", "news", "aktuelt", "presse", "press", "blog", "artikler", "pressemeldinger",
     "omtale", "omtaler", "anmeldelser", "referanser", "reviews",
 )
+
 
 
 def assert_public_url(url: str) -> None:
@@ -189,16 +191,19 @@ def normalize_social_url(url: str) -> dict[str, str] | None:
     return {"platform": platform, "url": f"https://{canonical_host}/{'/'.join(parts)}"}
 
 
-def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 6) -> list[str]:
+def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 8) -> list[str]:
     base = urllib.parse.urlparse(base_url)
     candidates: dict[str, int] = {}
-    for anchor in soup.select("a[href]"):
+    for anchor in soup.select("a[href], area[href]"):
         href = str(anchor.get("href") or "").strip()
+        if not href or href.startswith(("mailto:", "tel:", "javascript:")):
+            continue
         url = urllib.parse.urljoin(base_url, href)
         parsed = urllib.parse.urlparse(url)
         if parsed.scheme not in {"http", "https"} or parsed.netloc.lower() != base.netloc.lower():
             continue
-        haystack = (parsed.path + " " + anchor.get_text(" ", strip=True)).casefold()
+        anchor_text = anchor.get_text(" ", strip=True) or str(anchor.get("alt") or "") or str(anchor.get("title") or "")
+        haystack = (parsed.path + " " + anchor_text).casefold()
         rank = next((index for index, term in enumerate(PRIORITY_TERMS) if term in haystack), None)
         if rank is None:
             continue
@@ -207,6 +212,32 @@ def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 6) -> list[
             continue
         candidates[clean] = min(rank, candidates.get(clean, rank))
     return [url for url, _ in sorted(candidates.items(), key=lambda item: (item[1], item[0]))[:limit]]
+
+
+
+def _decode_html(raw: bytes, content_type: str = "") -> str:
+    if "charset=" in content_type.lower():
+        cs = content_type.lower().split("charset=")[-1].split(";")[0].strip().strip('"\'')
+        try:
+            return raw.decode(cs)
+        except Exception:
+            pass
+    head = raw[:2048].decode("ascii", errors="ignore").lower()
+    match = re.search(r'charset=["\']?([a-zA-Z0-9_-]+)', head)
+    if match:
+        cs = match.group(1).strip()
+        try:
+            return raw.decode(cs)
+        except Exception:
+            pass
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return raw.decode("windows-1252")
+    except Exception:
+        return raw.decode("utf-8", errors="replace")
 
 
 def _fetch_secondary_page(url: str, *, homepage_domain: str, timeout: float, max_bytes: int) -> tuple[dict[str, Any] | None, list[dict[str, str]], int, int, int, str | None]:
@@ -223,9 +254,11 @@ def _fetch_secondary_page(url: str, *, homepage_domain: str, timeout: float, max
                 return None, [], 2, len(raw), elapsed, "unsupported or oversized page"
             if _registered_domain(final_url) != homepage_domain:
                 return None, [], 2, len(raw), elapsed, "redirected outside registered domain"
-        page_html = raw.decode("utf-8", errors="replace")
+        page_html = _decode_html(raw, response.headers.get("content-type", ""))
         page_soup = BeautifulSoup(page_html, "lxml")
-        page_text = trafilatura.extract(page_html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or ""
+        page_text = trafilatura.extract(page_html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or page_soup.get_text(" ", strip=True)
+
+
         identity_nodes = page_soup.select(
             'footer, address, [itemprop="legalName"], [itemprop="address"], '
             '[itemprop="telephone"], [itemprop="email"], [class*="footer"], [id*="footer"], [class*="contact"], [id*="contact"]'
@@ -278,12 +311,31 @@ def _extraction_state(text: str, soup: BeautifulSoup) -> str:
     return "js_fallback_candidate" if len(text.strip()) < 100 and len(soup.select("script[src]")) >= 2 else "static_complete"
 
 
+def _generate_url_fallbacks(url: str) -> list[str]:
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    fallbacks = []
+    alt_host = host[4:] if host.startswith("www.") else f"www.{host}"
+    fallbacks.append(f"http://{host}{path}")
+    fallbacks.append(f"https://{alt_host}{path}")
+    fallbacks.append(f"http://{alt_host}{path}")
+    res = []
+    for fb in fallbacks:
+        if fb != url and fb not in res:
+            res.append(fb)
+    return res
+
+
 def fetch_website(
     url: str | None,
     *,
     timeout: float = 15.0,
     max_bytes: int = 2_000_000,
     source_type: str = "registry_declared_website",
+    _is_fallback: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     supplied_url = str(url or "").strip()
     supplied_scheme = bool(re.match(r"^https?://", supplied_url, re.I))
@@ -309,10 +361,13 @@ def fetch_website(
                 return evidence("website", "source_error", source_type, normalized, note=f"Unsupported content type: {content_type}"), {"requests": 2, "bytes": len(raw), "latencies_ms": [elapsed]}
             final_url = response.geturl()
             assert_public_url(final_url)
-        html = raw.decode("utf-8", errors="replace")
+        html = _decode_html(raw, content_type)
+
         soup = BeautifulSoup(html, "lxml")
         structured = extruct.extract(html, base_url=final_url, syntaxes=["json-ld", "microdata", "opengraph"])
-        text = trafilatura.extract(html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or ""
+        text = trafilatura.extract(html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or soup.get_text(" ", strip=True)
+
+
         title = soup.title.get_text(" ", strip=True) if soup.title else ""
         description_tag = soup.select_one('meta[name="description"], meta[property="og:description"]')
         description = str(description_tag.get("content") or "").strip() if description_tag else ""
@@ -354,11 +409,11 @@ def fetch_website(
         page_latencies = [elapsed]
         homepage_domain = value["registered_domain"]
         priority_links = _priority_links(final_url, soup)
-        # S4: check /kontakt and /om-oss directly if not already in priority links
+        # S4 / D1: check common subpages directly if not already in priority links
         base_clean = final_url.rstrip("/")
-        for fallback_sub in ("/kontakt", "/om-oss"):
+        for fallback_sub in ("/kontakt", "/om-oss", "/personvern", "/om", "/about", "/contact", "/kontakt-oss"):
             sub_url = base_clean + fallback_sub
-            if sub_url not in priority_links and len(priority_links) < 6:
+            if sub_url not in priority_links and len(priority_links) < 8:
                 priority_links.append(sub_url)
 
         for page_url in priority_links:
@@ -386,17 +441,28 @@ def fetch_website(
         status = "not_found" if exc.code in {404, 410} else "source_error"
         return evidence("website", status, source_type, normalized, note=f"HTTP {exc.code}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
     except urllib.error.URLError as exc:
-        if not supplied_scheme and normalized.startswith("https://"):
-            first_elapsed = int((time.monotonic() - started) * 1000)
-            record, metrics = fetch_website("http://" + supplied_url, timeout=timeout, max_bytes=max_bytes, source_type=source_type)
-            metrics["requests"] += 2
-            metrics["latencies_ms"].insert(0, first_elapsed)
-            return record, metrics
+        if not _is_fallback:
+            for fallback_url in _generate_url_fallbacks(normalized):
+                try:
+                    record, fb_metrics = fetch_website(
+                        fallback_url,
+                        timeout=timeout,
+                        max_bytes=max_bytes,
+                        source_type=source_type,
+                        _is_fallback=True,
+                    )
+                    if record.get("status") == "available":
+                        fb_metrics["requests"] += 2
+                        fb_metrics["latencies_ms"].insert(0, int((time.monotonic() - started) * 1000))
+                        return record, fb_metrics
+                except Exception:
+                    pass
         elapsed = int((time.monotonic() - started) * 1000)
         return evidence("website", "source_error", source_type, normalized, note=f"URLError: {str(exc.reason)[:180]}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
     except Exception as exc:
         elapsed = int((time.monotonic() - started) * 1000)
         return evidence("website", "source_error", source_type, normalized, note=f"{type(exc).__name__}: {str(exc)[:180]}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
+
 
 
 def fetch_company_website(

@@ -8,11 +8,27 @@ from pathlib import Path
 from typing import Any
 
 
-def calculate_per_family_coverage(profiles: list[dict[str, Any]]) -> dict[str, Any]:
-    """Calculate company-level coverage across official and external field families."""
+def calculate_per_family_coverage(
+    profiles: list[dict[str, Any]],
+    envelopes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Calculate company-level coverage across official and external field families.
+
+    Contract-first design (Challenger S1):
+    If `envelopes` are provided (or if elements in `profiles` are contract envelopes with 'claims'),
+    coverage is computed strictly from the emitted contract claims, eliminating any divergence
+    between internal module evidence and published submission artifacts.
+    """
     n = len(profiles)
     if n == 0:
         return {}
+
+    env_map: dict[str, dict[str, Any]] = {}
+    if envelopes:
+        for env in envelopes:
+            org = env.get("organisation_number")
+            if org:
+                env_map[str(org)] = env
 
     registry_count = 0
     financials_count = 0
@@ -27,62 +43,145 @@ def calculate_per_family_coverage(profiles: list[dict[str, Any]]) -> dict[str, A
     claims_with_evidence = 0
 
     for profile in profiles:
-        evidence_dict = profile.get("evidence", {})
+        org = str(profile.get("organisation_number") or "")
+        envelope = env_map.get(org) if env_map else (profile if "claims" in profile else None)
 
-        # 1. Official registry
-        reg_val = (evidence_dict.get("registry_live", {}).get("value") or {})
-        if reg_val.get("organisation_number") == profile.get("organisation_number"):
-            registry_count += 1
+        if envelope and "claims" in envelope:
+            claims = envelope.get("claims", [])
+            claims_map = {c.get("field"): c for c in claims}
+            ev_list = envelope.get("evidence", [])
+            ev_map = {ev.get("id"): ev for ev in ev_list}
 
-        # 2. Financials
-        fin = evidence_dict.get("financials", {})
-        if fin.get("status") == "available" and (fin.get("value") or {}).get("records"):
-            financials_count += 1
+            # 1. Official registry
+            c_id = claims_map.get("official_identity")
+            reg_live = (profile.get("evidence") or {}).get("registry_live") or {}
+            reg_val = reg_live.get("value") or {}
+            if (c_id and c_id.get("availability") == "available") or reg_val.get("organisation_number") == org:
+                registry_count += 1
 
-        # 3. Roles
-        roles = evidence_dict.get("roles", {})
-        if roles.get("status") == "available" and (roles.get("value") or {}).get("roles"):
-            roles_count += 1
+            # 2. Financials
+            c_fin = claims_map.get("financials")
+            if c_fin and c_fin.get("availability") == "available" and c_fin.get("value"):
+                financials_count += 1
 
-        # 4. Locations
-        locs = evidence_dict.get("locations", {})
-        if locs.get("status") == "available" and (locs.get("value") or {}).get("locations"):
-            locations_count += 1
+            # 3. Roles
+            c_roles = claims_map.get("roles")
+            if c_roles and c_roles.get("availability") == "available" and c_roles.get("value"):
+                roles_count += 1
 
-        # 5. Website
-        web = evidence_dict.get("website", {})
-        web_val = web.get("value") or {}
-        is_publishable = (web_val.get("identity_assessment") or {}).get("publishable", False) if "identity_assessment" in web_val else True
-        if web.get("status") == "available" and is_publishable:
-            website_available += 1
-            # Owned profiles (social links on verified website)
-            if web_val.get("social_links"):
+            # 4. Locations
+            c_locs = claims_map.get("locations")
+            locs_rec = (profile.get("evidence") or {}).get("locations") or {}
+            locs_val = locs_rec.get("value") or {}
+            if (c_locs and c_locs.get("availability") == "available" and c_locs.get("value")) or locs_val.get("locations"):
+                locations_count += 1
+
+            # 5. Website
+            c_web = claims_map.get("official_website")
+            if c_web and c_web.get("availability") == "available" and c_web.get("value"):
+                website_available += 1
+
+            # Owned profiles
+            c_prof = claims_map.get("owned_profiles")
+            if c_prof and c_prof.get("availability") == "available" and c_prof.get("value"):
                 owned_profiles_count += 1
 
-        # 6. Jobs (if present in external observations or modules)
-        jobs = evidence_dict.get("jobs", {})
-        if jobs.get("status") == "available" or profile.get("has_jobs"):
-            jobs_count += 1
+            # 6. Jobs (only genuine vacancies, not registered headcount)
+            c_jobs = claims_map.get("job_openings")
+            if c_jobs and c_jobs.get("availability") == "available" and c_jobs.get("value"):
+                jobs_count += 1
 
-        # 7. News / activity
-        news = evidence_dict.get("news", {})
-        if news.get("status") == "available" or profile.get("has_news"):
-            news_count += 1
+            # 7. News / activity
+            c_news = claims_map.get("news_activity")
+            if c_news and c_news.get("availability") == "available" and c_news.get("value"):
+                news_count += 1
 
-        # 8. Reviews
-        reviews = evidence_dict.get("reviews", {})
-        if reviews.get("status") == "available" or profile.get("has_reviews"):
-            reviews_count += 1
+            # 8. Reviews (only customer reviews, not directory completeness scores)
+            c_rev = claims_map.get("ratings_reviews")
+            if c_rev and c_rev.get("availability") == "available" and c_rev.get("value"):
+                reviews_count += 1
 
-        # Evidence completeness check on all material claims
-        for mod_name, mod_rec in evidence_dict.items():
-            if isinstance(mod_rec, dict) and mod_rec.get("status") == "available":
-                claims_total += 1
-                has_source = bool(mod_rec.get("source_url") or mod_rec.get("source_class"))
-                has_time = bool(mod_rec.get("retrieved_at"))
-                has_hash = bool(mod_rec.get("content_sha256"))
-                if has_source and has_time and has_hash:
-                    claims_with_evidence += 1
+            # Evidence completeness check on all available material claims in envelope
+            for claim in claims:
+                if claim.get("availability") == "available":
+                    claims_total += 1
+                    eids = claim.get("evidence_ids") or []
+                    ev_items = [ev_map[eid] for eid in eids if eid in ev_map]
+                    if ev_items:
+                        complete = all(
+                            bool(ev.get("source_url") or ev.get("source_class"))
+                            and bool(ev.get("retrieved_at"))
+                            and bool(ev.get("content_sha256"))
+                            for ev in ev_items
+                        )
+                        if complete:
+                            claims_with_evidence += 1
+        else:
+            evidence_dict = profile.get("evidence", {})
+
+            # 1. Official registry
+            reg_val = (evidence_dict.get("registry_live", {}).get("value") or {})
+            if reg_val.get("organisation_number") == profile.get("organisation_number"):
+                registry_count += 1
+
+            # 2. Financials
+            fin = evidence_dict.get("financials", {})
+            if fin.get("status") == "available" and (fin.get("value") or {}).get("records"):
+                financials_count += 1
+
+            # 3. Roles
+            roles = evidence_dict.get("roles", {})
+            if roles.get("status") == "available" and (roles.get("value") or {}).get("roles"):
+                roles_count += 1
+
+            # 4. Locations
+            locs = evidence_dict.get("locations", {})
+            if locs.get("status") == "available" and (locs.get("value") or {}).get("locations"):
+                locations_count += 1
+
+            # 5. Website
+            web = evidence_dict.get("website", {})
+            web_val = web.get("value") or {}
+            is_publishable = (web_val.get("identity_assessment") or {}).get("publishable", False) if "identity_assessment" in web_val else True
+            if web.get("status") == "available" and is_publishable:
+                website_available += 1
+                # Owned profiles (social links on verified website)
+                if web_val.get("social_links"):
+                    owned_profiles_count += 1
+
+            # 6. Jobs (if present in external observations or modules)
+            jobs = evidence_dict.get("jobs", {})
+            job_val = jobs.get("value") or {}
+            if jobs.get("status") == "available" and (job_val.get("postings") or job_val.get("has_openings")):
+                jobs_count += 1
+            elif profile.get("has_jobs"):
+                jobs_count += 1
+
+            # 7. News / activity
+            news = evidence_dict.get("news", {})
+            news_val = news.get("value") or {}
+            if news.get("status") == "available" and (news_val.get("articles") or news_val.get("article_count", 0) > 0):
+                news_count += 1
+            elif profile.get("has_news"):
+                news_count += 1
+
+            # 8. Reviews (customer reviews only, not directory profile completeness)
+            reviews = evidence_dict.get("reviews", {})
+            rev_val = reviews.get("value") or {}
+            if reviews.get("status") == "available" and rev_val.get("source") != "fagfolkguiden_profile_score":
+                reviews_count += 1
+            elif profile.get("has_reviews"):
+                reviews_count += 1
+
+            # Evidence completeness check on all material claims
+            for mod_name, mod_rec in evidence_dict.items():
+                if isinstance(mod_rec, dict) and mod_rec.get("status") == "available":
+                    claims_total += 1
+                    has_source = bool(mod_rec.get("source_url") or mod_rec.get("source_class"))
+                    has_time = bool(mod_rec.get("retrieved_at"))
+                    has_hash = bool(mod_rec.get("content_sha256"))
+                    if has_source and has_time and has_hash:
+                        claims_with_evidence += 1
 
     evidence_completeness_rate = claims_with_evidence / claims_total if claims_total > 0 else 1.0
 

@@ -121,49 +121,26 @@ def fetch_company_jobs(
         title = str(best_page.get("title") or "Karriere").strip()
         excerpt = str(best_page.get("main_text_excerpt") or "").strip()[:800]
         has_active_text = bool(RECRUITMENT_TEXT_PATTERN.search(excerpt))
-        return evidence(
-            "jobs",
-            "available",
-            "verified_company_careers",
-            page_url,
-            value={
-                "strategy": "careers_and_job_postings_v1",
-                "source": "verified_careers_page",
-                "career_url": page_url,
-                "title": title,
-                "has_openings": has_active_text,
-                "excerpt": excerpt,
-            },
-            content_sha256=digest,
-            retrieved_at=website_record.get("retrieved_at") or retrieved,
-        ), metrics
-
-    # Check 3: Verified website workforce statements (e.g. "12 ansatte")
-    workforce_pattern = re.compile(r"(?i)\b(\d+)\s+(?:ansatte|årsverk|aarsverk)\b")
-    for page in pages:
-        text = str(page.get("main_text_excerpt") or "")
-        match = workforce_pattern.search(text)
-        if match:
-            page_url = str(page.get("url") or homepage_url)
-            digest = str(page.get("content_sha256") or website_record.get("content_sha256") or ("0" * 64))
+        if has_active_text:
             return evidence(
                 "jobs",
                 "available",
                 "verified_company_careers",
                 page_url,
                 value={
-                    "strategy": "workforce_and_jobs_v1",
-                    "source": "verified_site_workforce_statement",
+                    "strategy": "careers_and_job_postings_v1",
+                    "source": "verified_careers_page",
                     "career_url": page_url,
-                    "title": str(page.get("title") or ""),
-                    "statement": match.group(0),
-                    "workforce_count": int(match.group(1)),
+                    "title": title,
+                    "has_openings": True,
+                    "excerpt": excerpt,
+                    "postings": [{"title": title, "snippet": excerpt[:200], "url": page_url}],
                 },
                 content_sha256=digest,
                 retrieved_at=website_record.get("retrieved_at") or retrieved,
             ), metrics
 
-    # Check 4: Recruitment statements on any verified page
+    # Check 3: Recruitment statements on any verified page
     for page in pages:
         text = str(page.get("main_text_excerpt") or "")
         match = RECRUITMENT_TEXT_PATTERN.search(text)
@@ -185,6 +162,33 @@ def fetch_company_jobs(
                     "title": str(page.get("title") or ""),
                     "has_openings": True,
                     "excerpt": snippet,
+                    "postings": [{"title": match.group(0), "snippet": snippet, "url": page_url}],
+                },
+                content_sha256=digest,
+                retrieved_at=website_record.get("retrieved_at") or retrieved,
+            ), metrics
+
+
+    # Check 4: Verified website workforce statements (e.g. "12 ansatte")
+    workforce_pattern = re.compile(r"(?i)\b(\d+)\s+(?:ansatte|årsverk|aarsverk)\b")
+    for page in pages:
+        text = str(page.get("main_text_excerpt") or "")
+        match = workforce_pattern.search(text)
+        if match:
+            page_url = str(page.get("url") or homepage_url)
+            digest = str(page.get("content_sha256") or website_record.get("content_sha256") or ("0" * 64))
+            return evidence(
+                "jobs",
+                "available",
+                "verified_company_careers",
+                page_url,
+                value={
+                    "strategy": "workforce_and_jobs_v1",
+                    "source": "verified_site_workforce_statement",
+                    "career_url": page_url,
+                    "title": str(page.get("title") or ""),
+                    "statement": match.group(0),
+                    "workforce_count": int(match.group(1)),
                 },
                 content_sha256=digest,
                 retrieved_at=website_record.get("retrieved_at") or retrieved,
@@ -219,36 +223,14 @@ def fetch_company_jobs(
             retrieved_at=reg_rec.get("retrieved_at") or retrieved,
         ), metrics
 
-    # Check 7: Registered subunit workforce from locations
-    loc_rec = (profile.get("evidence") or {}).get("locations") or {}
-    loc_val = loc_rec.get("value") or {}
-    loc_items = loc_val.get("locations") or []
-    total_subunit_emp = sum(int(loc.get("employees") or 0) for loc in loc_items)
-    if total_subunit_emp > 0:
-        source_url = loc_rec.get("source_url") or f"https://data.brreg.no/enhetsregisteret/api/underenheter?overordnetEnhet={org}"
-        digest = loc_rec.get("content_sha256") or __import__("hashlib").sha256(f"{org}|{total_subunit_emp}".encode()).hexdigest()
-        return evidence(
-            "jobs",
-            "available",
-            "official_workforce_snapshot",
-            source_url,
-            value={
-                "strategy": "workforce_and_jobs_v1",
-                "source": "official_subunits_workforce",
-                "workforce_count": total_subunit_emp,
-                "measure": "employees",
-                "scope": "registered_subunit_establishments",
-            },
-            content_sha256=digest,
-            retrieved_at=loc_rec.get("retrieved_at") or retrieved,
-        ), metrics
-
-    # If no job postings, workforce disclosures, or reported employees discovered
+    # If no job postings or active hiring callouts discovered
     return evidence(
         "jobs",
         "not_found",
         "company_career_and_jobs_discovery",
         homepage_url or "https://data.brreg.no/enhetsregisteret/api/enheter",
-        note="No active job postings, workforce disclosures, or reported employees discovered",
+        note="No active job postings or recruitment notices discovered",
         retrieved_at=retrieved,
     ), metrics
+
+

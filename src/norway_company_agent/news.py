@@ -137,6 +137,8 @@ def fetch_company_news(
                 "title": title,
                 "excerpt": excerpt,
                 "captured_news_pages": len(news_pages),
+                "article_count": 1,
+                "articles": [{"title": title, "excerpt": excerpt, "url": page_url}],
             },
             content_sha256=digest,
             retrieved_at=website_record.get("retrieved_at") or retrieved,

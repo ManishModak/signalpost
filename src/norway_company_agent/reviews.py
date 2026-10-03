@@ -232,6 +232,8 @@ def fetch_company_reviews(
                     retrieved_at=retrieved,
                 ), metrics
 
+
+
     # If neither embedded ratings nor verified directory ratings found
     return evidence(
         "reviews",

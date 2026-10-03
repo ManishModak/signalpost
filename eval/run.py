@@ -217,6 +217,8 @@ def run_eval(
     envelopes_output = out / f"{set_key}-envelopes.jsonl"
     write_jsonl(profiles_output, ordered_profiles)
     write_jsonl(envelopes_output, envelopes)
+    write_jsonl(out / "profiles.jsonl", ordered_profiles)
+    write_jsonl(out / "envelopes.jsonl", envelopes)
 
     # Generate self-contained responsive HTML viewer
     viewer_output = out / f"{set_key}-viewer.html"
@@ -231,7 +233,7 @@ def run_eval(
     operations["total_runtime_s"] = round(total_elapsed_s, 2)
     operations["third_party_cost_usd"] = 0.0
 
-    coverage = calculate_per_family_coverage(ordered_profiles)
+    coverage = calculate_per_family_coverage(ordered_profiles, envelopes=envelopes)
 
     # Gold label check if gold file exists
     gold_file = Path(gold_path)
@@ -292,7 +294,9 @@ def run_eval(
     }
 
     report_path = out / f"{set_key}-report.json"
-    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    report_json_text = json.dumps(report, indent=2) + "\n"
+    report_path.write_text(report_json_text, encoding="utf-8")
+    (out / "report.json").write_text(report_json_text, encoding="utf-8")
 
     # Print summary table
     print("\n" + "=" * 60)

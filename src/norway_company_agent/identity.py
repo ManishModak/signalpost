@@ -349,6 +349,31 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
         status = "exact" if score >= 0.9 else "review" if score >= 0.8 else "related_or_uncertain"
         publishable = (status == "exact")
 
+    # Build proof span for evidence
+    proof_span = ""
+    if raw_org_matches and org_digits:
+        for m in raw_org_matches:
+            if re.sub(r"\D", "", m) == org_digits:
+                idx = candidate_text.find(m)
+                if idx >= 0:
+                    start = max(0, idx - 40)
+                    end = min(len(candidate_text), idx + len(m) + 60)
+                    proof_span = " ".join(candidate_text[start:end].split())
+                    break
+    if not proof_span:
+        id_text = str(value.get("identity_text_excerpt") or "").strip()
+        if id_text and len(id_text) >= 10:
+            proof_span = " ".join(id_text[:300].split())
+        else:
+            title = str(value.get("title") or "").strip()
+            main_excerpt = str(value.get("main_text_excerpt") or "").strip()
+            if title and main_excerpt:
+                proof_span = f"{title} | {' '.join(main_excerpt[:200].split())}"
+            elif title:
+                proof_span = title
+            elif main_excerpt:
+                proof_span = " ".join(main_excerpt[:250].split())
+
     return {
         "status": status,
         "score": score,
@@ -358,8 +383,10 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
         "matched_tokens": overlap,
         "independent_matches_count": independent_matches_count,
         "reasons": reasons,
+        "proof_span": proof_span,
         "method": "deterministic_name_org_evidence_v3",
     }
+
 
 
 def assess_social_identity(profile: dict[str, Any], link: dict[str, str]) -> dict[str, Any]:
