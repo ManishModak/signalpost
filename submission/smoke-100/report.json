@@ -1,0 +1,134 @@
+{
+  "run_id": "eval-dev-1791038052",
+  "set": "dev",
+  "expected_count": 100,
+  "emitted_envelopes": 100,
+  "validation": {
+    "passed": true,
+    "checks": {
+      "exact_expected_count": true,
+      "unique_organisation_numbers": true,
+      "all_entity_states_terminal": true,
+      "all_module_states_terminal": true,
+      "zero_silent_drops": true,
+      "all_contract_keys_present": true,
+      "all_contract_availabilities_valid": true
+    },
+    "invalid_states": [],
+    "missing_contract_keys": [],
+    "invalid_contract_availabilities": []
+  },
+  "operations": {
+    "requests": 907,
+    "bytes": 23887579,
+    "p50_ms": 1750,
+    "p95_ms": 5981,
+    "total_runtime_s": 288.13,
+    "third_party_cost_usd": 0.0
+  },
+  "coverage": {
+    "total_companies": 100,
+    "official_identity": {
+      "covered": 100,
+      "rate": 1.0
+    },
+    "financials": {
+      "covered": 100,
+      "rate": 1.0
+    },
+    "roles": {
+      "covered": 100,
+      "rate": 1.0
+    },
+    "locations": {
+      "covered": 73,
+      "rate": 0.73
+    },
+    "verified_website": {
+      "covered": 5,
+      "rate": 0.05
+    },
+    "owned_profiles": {
+      "covered": 2,
+      "rate": 0.02
+    },
+    "workforce_jobs": {
+      "covered": 10,
+      "rate": 0.1
+    },
+    "news_activity": {
+      "covered": 1,
+      "rate": 0.01
+    },
+    "ratings_reviews": {
+      "covered": 11,
+      "rate": 0.11
+    },
+    "claims_total": 635,
+    "claims_with_complete_evidence": 635,
+    "evidence_completeness_rate": 1.0
+  },
+  "synthesis": {
+    "score": 12.0,
+    "max": 12.0,
+    "coverage_rate": 1.0,
+    "valid_citations_rate": 1.0,
+    "sections_completeness_rate": 1.0,
+    "grounded_numbers_rate": 1.0
+  },
+  "ux": {
+    "score": 8.0,
+    "max": 8.0,
+    "viewer_path": "submission/smoke-100/dev-viewer.html",
+    "viewer_found": true
+  },
+  "wrong_company_count": 0,
+  "proxy_score": {
+    "total_score": 56.54,
+    "measured_recall": 16.14,
+    "audited_precision": 30.0,
+    "baseline_synthesis": 7.2,
+    "baseline_ux": 3.2,
+    "qualified": false,
+    "qualification_bar": 65.0,
+    "breakdown": {
+      "recall_and_coverage": {
+        "score": 16.14,
+        "max": 50.0,
+        "foundation": 14.19,
+        "external_recall": 1.95
+      },
+      "precision_and_evidence": {
+        "score": 30.0,
+        "max": 30.0,
+        "audited_claims": 65,
+        "supported_claims": 65,
+        "audited_precision_rate": 1.0,
+        "evidence_completeness_rate": 1.0,
+        "wrong_company_count": 0
+      },
+      "synthesis": {
+        "score": 7.2,
+        "max": 12.0,
+        "details": {
+          "score": 12.0,
+          "max": 12.0,
+          "coverage_rate": 1.0,
+          "valid_citations_rate": 1.0,
+          "sections_completeness_rate": 1.0,
+          "grounded_numbers_rate": 1.0
+        }
+      },
+      "ux": {
+        "score": 3.2,
+        "max": 8.0,
+        "details": {
+          "score": 8.0,
+          "max": 8.0,
+          "viewer_path": "submission/smoke-100/dev-viewer.html",
+          "viewer_found": true
+        }
+      }
+    }
+  }
+}

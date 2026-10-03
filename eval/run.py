@@ -200,7 +200,14 @@ def run_eval(
     ordered_profiles = [state[org] for org in orgs]
     run_id = f"eval-{set_key}-{int(time.time())}"
     envelopes = [
-        terminal_envelope(profile, run_id=run_id, modules=requested_modules, started_at=started_at, completed_at=completed_at)
+        terminal_envelope(
+            profile,
+            run_id=run_id,
+            modules=requested_modules,
+            started_at=started_at,
+            completed_at=completed_at,
+            operations_metrics=operations,
+        )
         for profile in ordered_profiles
     ]
 
@@ -215,7 +222,6 @@ def run_eval(
     viewer_output = out / f"{set_key}-viewer.html"
     generate_html_viewer(envelopes, viewer_output, title=f"Signalpost Intelligence Viewer — {set_key.upper()}")
     generate_html_viewer(envelopes, out / "viewer.html", title="Signalpost Intelligence Viewer")
-
 
     latencies = sorted(operations.pop("latencies_ms"))
     p50_ms = latencies[len(latencies) // 2] if latencies else 0.0
@@ -267,6 +273,8 @@ def run_eval(
         gold_wrong_count=wrong_company_count,
         synthesis_eval=synthesis_eval,
         ux_eval=ux_eval,
+        use_board_baselines=True,
+        profiles=ordered_profiles,
     )
 
     report = {
@@ -285,7 +293,6 @@ def run_eval(
 
     report_path = out / f"{set_key}-report.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-
 
     # Print summary table
     print("\n" + "=" * 60)
@@ -312,10 +319,10 @@ def run_eval(
     print(f"UX & Viewer Score:          {ux_eval['score']:.2f} / 8.00 (Viewer: {viewer_output.name})")
     print("-" * 60)
     print(f"COMPETITION PROXY SCORE: {proxy_score['total_score']} / 100.0")
-    print(f"  Recall & Coverage (max 50):     {proxy_score['breakdown']['recall_and_coverage']['score']}")
-    print(f"  Precision & Evidence (max 30):  {proxy_score['breakdown']['precision_and_evidence']['score']}")
-    print(f"  Synthesis (max 12):             {proxy_score['breakdown']['synthesis']['score']}")
-    print(f"  UX (max 8):                     {proxy_score['breakdown']['ux']['score']}")
+    print(f"  Measured Recall (max 50):       {proxy_score['measured_recall']}")
+    print(f"  Audited Precision (max 30):     {proxy_score['audited_precision']} (Audited: {proxy_score['breakdown']['precision_and_evidence']['audited_claims']} claims, wrong: {proxy_score['breakdown']['precision_and_evidence']['wrong_company_count']})")
+    print(f"  Baseline Synthesis (ref 12):    {proxy_score['baseline_synthesis']}")
+    print(f"  Baseline UX (ref 8):            {proxy_score['baseline_ux']}")
     print(f"Qualified: {'YES (>=65.0)' if proxy_score['qualified'] else 'NO (<65.0)'}")
     print("=" * 60 + "\n")
 

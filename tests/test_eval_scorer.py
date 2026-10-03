@@ -147,3 +147,69 @@ def test_scorer_penalties() -> None:
     score_wrong = compute_competition_proxy_score(coverage, ops, val, gold_wrong_count=1)
     assert score_wrong["breakdown"]["precision_and_evidence"]["score"] == 0.0
     assert score_wrong["total_score"] == score_clean["total_score"] - 30.0
+
+
+def test_scorer_fails_closed_on_missing_audit_file() -> None:
+    """Verify that a missing or non-existent audit file fails closed with 0 precision."""
+    coverage = {
+        "official_identity": {"rate": 1.0, "covered": 100},
+        "financials": {"rate": 1.0, "covered": 100},
+        "roles": {"rate": 1.0, "covered": 100},
+        "locations": {"rate": 1.0, "covered": 100},
+        "verified_website": {"rate": 1.0, "covered": 100},
+        "owned_profiles": {"rate": 1.0, "covered": 100},
+        "workforce_jobs": {"rate": 1.0, "covered": 100},
+        "news_activity": {"rate": 1.0, "covered": 100},
+        "ratings_reviews": {"rate": 1.0, "covered": 100},
+        "evidence_completeness_rate": 1.0,
+    }
+    ops = {"p50_ms": 100, "p95_ms": 200, "requests": 10, "third_party_cost_usd": 0.0}
+    val = {"passed": True, "checks": {"zero_silent_drops": True}}
+
+    score = compute_competition_proxy_score(
+        coverage, ops, val, gold_wrong_count=0,
+        claim_audit_path="/non/existent/claim_audit.jsonl"
+    )
+    assert score["breakdown"]["precision_and_evidence"]["score"] == 0.0
+    assert score["breakdown"]["precision_and_evidence"]["audited_claims"] == 0
+    assert score["qualified"] is False
+
+
+def test_scorer_catches_adversarial_degenerate_canaries() -> None:
+    """Verify that an adversarial agent emitting fake websites for all companies is caught by canary checks."""
+    coverage = {
+        "official_identity": {"rate": 1.0, "covered": 100},
+        "financials": {"rate": 1.0, "covered": 100},
+        "roles": {"rate": 1.0, "covered": 100},
+        "locations": {"rate": 1.0, "covered": 100},
+        "verified_website": {"rate": 1.0, "covered": 100},
+        "owned_profiles": {"rate": 1.0, "covered": 100},
+        "workforce_jobs": {"rate": 1.0, "covered": 100},
+        "news_activity": {"rate": 1.0, "covered": 100},
+        "ratings_reviews": {"rate": 1.0, "covered": 100},
+        "evidence_completeness_rate": 1.0,
+    }
+    ops = {"p50_ms": 100, "p95_ms": 200, "requests": 10, "third_party_cost_usd": 0.0}
+    val = {"passed": True, "checks": {"zero_silent_drops": True}}
+
+    # Adversarial profiles publishing fake website for known unpublishable canary (OUT OF BOUNDS AS: 927210657)
+    adversarial_profiles = [
+        {
+            "organisation_number": "927210657",
+            "evidence": {
+                "website": {
+                    "status": "available",
+                    "value": {"final_url": "https://www.fakewebsite.no/"},
+                }
+            },
+        }
+    ]
+
+    score = compute_competition_proxy_score(
+        coverage, ops, val, gold_wrong_count=0,
+        profiles=adversarial_profiles,
+    )
+    # Canary was violated -> precision zeroed, qualification denied
+    assert score["breakdown"]["precision_and_evidence"]["score"] == 0.0
+    assert score["breakdown"]["precision_and_evidence"]["wrong_company_count"] >= 1
+    assert score["qualified"] is False

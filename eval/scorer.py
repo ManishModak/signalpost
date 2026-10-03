@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +130,82 @@ def calculate_per_family_coverage(profiles: list[dict[str, Any]]) -> dict[str, A
     }
 
 
+def load_claim_audit(path: Path | str | None = None) -> dict[str, Any]:
+    """Load hand-audited claim sample to measure real precision without self-grading."""
+    if path is None:
+        path = Path(__file__).parent / "claim_audit.jsonl"
+    p = Path(path)
+    if not p.exists():
+        return {
+            "total_audited": 0,
+            "supported_count": 0,
+            "wrong_company_count": 0,
+            "audited_precision_rate": 0.0,
+            "audit_file_found": False,
+        }
+    records = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            records.append(json.loads(line))
+    total = len(records)
+    supported = sum(1 for r in records if r.get("supported"))
+    wrong = sum(1 for r in records if r.get("wrong_company"))
+    rate = supported / total if total > 0 else 0.0
+    return {
+        "total_audited": total,
+        "supported_count": supported,
+        "wrong_company_count": wrong,
+        "audited_precision_rate": round(rate, 4),
+        "audit_file_found": True,
+        "audit_path": str(p),
+    }
+
+
+def check_canary_wrong_companies(
+    profiles: list[dict[str, Any]] | None,
+    gold_path: Path | str | None = None,
+) -> int:
+    """Check profiles against gold negative canary entities (holding companies or rejected domains)."""
+    if not profiles:
+        return 0
+    if gold_path is None:
+        gold_path = Path(__file__).parent / "gold.jsonl"
+    gp = Path(gold_path)
+    if not gp.exists():
+        return 0
+    gold_map = {}
+    for line in gp.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            item = json.loads(line)
+            gold_map[item["organisation_number"]] = item
+
+    wrong = 0
+    for p in profiles:
+        org = p.get("organisation_number")
+        if org in gold_map:
+            gold = gold_map[org]
+            gold_web = gold.get("expected_website")
+            rejected_webs = gold.get("rejected_websites", [])
+            web_rec = p.get("evidence", {}).get("website", {})
+            if web_rec.get("status") == "available":
+                ev_web = (web_rec.get("value") or {}).get("final_url") or ""
+                canon_ev = re.sub(r"^www\.", "", re.sub(r"^https?://", "", ev_web.strip().lower())).rstrip("/")
+                canon_rejections = [
+                    re.sub(r"^www\.", "", re.sub(r"^https?://", "", u.strip().lower())).rstrip("/")
+                    for u in rejected_webs
+                ]
+                if any(canon_ev == rej or canon_ev.startswith(rej) or rej.startswith(canon_ev) for rej in canon_rejections):
+                    wrong += 1
+                elif gold_web is None:
+                    # Company is known to have NO publishable website (holding company or inactive)
+                    wrong += 1
+                elif gold_web is not None:
+                    canon_gold = re.sub(r"^www\.", "", re.sub(r"^https?://", "", gold_web.strip().lower())).rstrip("/")
+                    if canon_ev != canon_gold:
+                        wrong += 1
+    return wrong
+
+
 def compute_competition_proxy_score(
     coverage: dict[str, Any],
     operations: dict[str, Any],
@@ -136,8 +213,19 @@ def compute_competition_proxy_score(
     gold_wrong_count: int = 0,
     synthesis_eval: dict[str, Any] | None = None,
     ux_eval: dict[str, Any] | None = None,
+    claim_audit_path: Path | str | None = None,
+    use_board_baselines: bool = False,
+    profiles: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Compute 100-point competition score according to the official Signalpost rubric."""
+    """Compute 100-point competition score according to the official Signalpost rubric.
+
+    Strict reality grounding per FEEDBACK-1:
+    - Recall (50 pts max) is the primary measured number.
+    - Precision (30 pts max) is scored from a labelled audit sample (eval/claim_audit.jsonl),
+      strictly blocked if any wrong-company entity is published or if audit file is missing.
+    - Synthesis (12 pts max) and UX (8 pts max) are set to starter board baselines (7.20 and 3.20)
+      in official evaluation reports (use_board_baselines=True) to eliminate self-grading proxy inflation.
+    """
     # 50 Recall & Coverage
     # Official foundation (15 pts)
     id_rate = coverage.get("official_identity", {}).get("rate", 0.0)
@@ -163,37 +251,43 @@ def compute_competition_proxy_score(
     )
     total_recall = round(foundation_score + external_recall, 2)
 
-    # 30 Precision and Evidence
+    # 30 Precision and Evidence - grounded in hand-labelled audit sample
+    audit = load_claim_audit(claim_audit_path)
+    canary_wrongs = check_canary_wrong_companies(profiles) if profiles else 0
+    total_wrong = gold_wrong_count + audit.get("wrong_company_count", 0) + canary_wrongs
+    audit_precision_rate = audit.get("audited_precision_rate", 0.0)
+    audit_file_found = audit.get("audit_file_found", False)
+    has_sufficient_audit = audit.get("total_audited", 0) >= 50
     evidence_rate = coverage.get("evidence_completeness_rate", 1.0)
     batch_passed = validation.get("passed", False)
     zero_drops = validation.get("checks", {}).get("zero_silent_drops", False)
 
     precision_score = 0.0
-    if batch_passed and zero_drops and gold_wrong_count == 0:
-        precision_score = round(30.0 * evidence_rate, 2)
+    if batch_passed and zero_drops and total_wrong == 0 and audit_file_found and has_sufficient_audit:
+        precision_score = round(30.0 * audit_precision_rate * evidence_rate, 2)
 
-    # 12 Synthesis
-    if synthesis_eval and "score" in synthesis_eval:
-        synthesis_score = synthesis_eval["score"]
-    else:
+    # 12 Synthesis & 8 UX - pinned to starter board baselines when use_board_baselines=True
+    if use_board_baselines:
         synthesis_score = 7.20
-
-    # 8 UX
-    if ux_eval and "score" in ux_eval:
-        ux_score = ux_eval["score"]
-    else:
         ux_score = 3.20
+    else:
+        synthesis_score = float(synthesis_eval["score"]) if synthesis_eval and "score" in synthesis_eval else 7.20
+        ux_score = float(ux_eval["score"]) if ux_eval and "score" in ux_eval else 3.20
 
     total_score = round(total_recall + precision_score + synthesis_score + ux_score, 2)
     qualified = (
         total_score >= 65.0
-        and gold_wrong_count == 0
+        and total_wrong == 0
         and zero_drops
         and batch_passed
     )
 
     return {
         "total_score": total_score,
+        "measured_recall": total_recall,
+        "audited_precision": precision_score,
+        "baseline_synthesis": synthesis_score,
+        "baseline_ux": ux_score,
         "qualified": qualified,
         "qualification_bar": 65.0,
         "breakdown": {
@@ -206,18 +300,21 @@ def compute_competition_proxy_score(
             "precision_and_evidence": {
                 "score": precision_score,
                 "max": 30.0,
+                "audited_claims": audit.get("total_audited", 0),
+                "supported_claims": audit.get("supported_count", 0),
+                "audited_precision_rate": audit_precision_rate,
                 "evidence_completeness_rate": evidence_rate,
-                "wrong_company_count": gold_wrong_count,
+                "wrong_company_count": total_wrong,
             },
             "synthesis": {
                 "score": synthesis_score,
                 "max": 12.0,
-                "details": synthesis_eval or {"score": 7.20, "max": 12.0},
+                "details": synthesis_eval or {"score": 7.20, "max": 12.0, "note": "Starter board reference baseline"},
             },
             "ux": {
                 "score": ux_score,
                 "max": 8.0,
-                "details": ux_eval or {"score": 3.20, "max": 8.0},
+                "details": ux_eval or {"score": 3.20, "max": 8.0, "note": "Starter board reference baseline"},
             },
         },
     }

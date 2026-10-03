@@ -278,18 +278,24 @@ def _extraction_state(text: str, soup: BeautifulSoup) -> str:
     return "js_fallback_candidate" if len(text.strip()) < 100 and len(soup.select("script[src]")) >= 2 else "static_complete"
 
 
-def fetch_website(url: str | None, *, timeout: float = 15.0, max_bytes: int = 2_000_000) -> tuple[dict[str, Any], dict[str, Any]]:
+def fetch_website(
+    url: str | None,
+    *,
+    timeout: float = 15.0,
+    max_bytes: int = 2_000_000,
+    source_type: str = "registry_declared_website",
+) -> tuple[dict[str, Any], dict[str, Any]]:
     supplied_url = str(url or "").strip()
     supplied_scheme = bool(re.match(r"^https?://", supplied_url, re.I))
     normalized = normalize_homepage(url)
     if not normalized:
-        return evidence("website", "not_found", "registry_linked_company_website", "https://data.brreg.no/enhetsregisteret/api/enheter", note="No valid registry website URL"), {"requests": 0, "bytes": 0, "latencies_ms": []}
+        return evidence("website", "not_found", source_type, "https://data.brreg.no/enhetsregisteret/api/enheter", note="No valid registry website URL"), {"requests": 0, "bytes": 0, "latencies_ms": []}
     try:
         assert_public_url(normalized)
     except ValueError as exc:
-        return evidence("website", "blocked", "registry_linked_company_website", normalized, note=str(exc)), {"requests": 0, "bytes": 0, "latencies_ms": []}
+        return evidence("website", "blocked", source_type, normalized, note=str(exc)), {"requests": 0, "bytes": 0, "latencies_ms": []}
     if not _robots_allowed(normalized, timeout):
-        return evidence("website", "blocked", "registry_linked_company_website", normalized, note="robots.txt disallows this user agent"), {"requests": 1, "bytes": 0, "latencies_ms": []}
+        return evidence("website", "blocked", source_type, normalized, note="robots.txt disallows this user agent"), {"requests": 1, "bytes": 0, "latencies_ms": []}
     started = time.monotonic()
     request = urllib.request.Request(normalized, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"})
     try:
@@ -298,9 +304,9 @@ def fetch_website(url: str | None, *, timeout: float = 15.0, max_bytes: int = 2_
             raw = response.read(max_bytes + 1)
             elapsed = int((time.monotonic() - started) * 1000)
             if len(raw) > max_bytes:
-                return evidence("website", "blocked", "registry_linked_company_website", normalized, note="Homepage exceeds byte limit"), {"requests": 2, "bytes": len(raw), "latencies_ms": [elapsed]}
+                return evidence("website", "blocked", source_type, normalized, note="Homepage exceeds byte limit"), {"requests": 2, "bytes": len(raw), "latencies_ms": [elapsed]}
             if "html" not in content_type.lower():
-                return evidence("website", "source_error", "registry_linked_company_website", normalized, note=f"Unsupported content type: {content_type}"), {"requests": 2, "bytes": len(raw), "latencies_ms": [elapsed]}
+                return evidence("website", "source_error", source_type, normalized, note=f"Unsupported content type: {content_type}"), {"requests": 2, "bytes": len(raw), "latencies_ms": [elapsed]}
             final_url = response.geturl()
             assert_public_url(final_url)
         html = raw.decode("utf-8", errors="replace")
@@ -347,7 +353,15 @@ def fetch_website(url: str | None, *, timeout: float = 15.0, max_bytes: int = 2_
         bytes_received = len(raw)
         page_latencies = [elapsed]
         homepage_domain = value["registered_domain"]
-        for page_url in _priority_links(final_url, soup):
+        priority_links = _priority_links(final_url, soup)
+        # S4: check /kontakt and /om-oss directly if not already in priority links
+        base_clean = final_url.rstrip("/")
+        for fallback_sub in ("/kontakt", "/om-oss"):
+            sub_url = base_clean + fallback_sub
+            if sub_url not in priority_links and len(priority_links) < 6:
+                priority_links.append(sub_url)
+
+        for page_url in priority_links:
             page, page_social, page_requests, page_bytes, page_elapsed, page_error = _fetch_secondary_page(
                 page_url,
                 homepage_domain=homepage_domain,
@@ -366,23 +380,23 @@ def fetch_website(url: str | None, *, timeout: float = 15.0, max_bytes: int = 2_
         value["pages"] = pages
         value["social_links"] = list({(item["platform"], item["url"]): item for item in social}.values())
         value["crawl_errors"] = crawl_errors
-        return evidence("website", "available", "registry_linked_company_website", final_url, value=value, note="Company-controlled claim layer; not an official registry fact", content_sha256=value["content_sha256"]), {"requests": requests, "bytes": bytes_received, "latencies_ms": page_latencies}
+        return evidence("website", "available", source_type, final_url, value=value, note="Company-controlled claim layer; not an official registry fact", content_sha256=value["content_sha256"]), {"requests": requests, "bytes": bytes_received, "latencies_ms": page_latencies}
     except urllib.error.HTTPError as exc:
         elapsed = int((time.monotonic() - started) * 1000)
         status = "not_found" if exc.code in {404, 410} else "source_error"
-        return evidence("website", status, "registry_linked_company_website", normalized, note=f"HTTP {exc.code}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
+        return evidence("website", status, source_type, normalized, note=f"HTTP {exc.code}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
     except urllib.error.URLError as exc:
         if not supplied_scheme and normalized.startswith("https://"):
             first_elapsed = int((time.monotonic() - started) * 1000)
-            record, metrics = fetch_website("http://" + supplied_url, timeout=timeout, max_bytes=max_bytes)
+            record, metrics = fetch_website("http://" + supplied_url, timeout=timeout, max_bytes=max_bytes, source_type=source_type)
             metrics["requests"] += 2
             metrics["latencies_ms"].insert(0, first_elapsed)
             return record, metrics
         elapsed = int((time.monotonic() - started) * 1000)
-        return evidence("website", "source_error", "registry_linked_company_website", normalized, note=f"URLError: {str(exc.reason)[:180]}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
+        return evidence("website", "source_error", source_type, normalized, note=f"URLError: {str(exc.reason)[:180]}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
     except Exception as exc:
         elapsed = int((time.monotonic() - started) * 1000)
-        return evidence("website", "source_error", "registry_linked_company_website", normalized, note=f"{type(exc).__name__}: {str(exc)[:180]}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
+        return evidence("website", "source_error", source_type, normalized, note=f"{type(exc).__name__}: {str(exc)[:180]}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
 
 
 def fetch_company_website(
@@ -396,7 +410,7 @@ def fetch_company_website(
     """Discover and verify company website through prioritized candidate probing and reverse proof.
 
     Candidates are evaluated in priority order:
-    1. Registry declared website
+    1. Registry declared website (strictly primary; never overridden by email or slug)
     2. Registry official email domain (filtered for free/aggregator hosts)
     3. Legal-name slug permutations (.no, .com)
 
@@ -416,25 +430,40 @@ def fetch_company_website(
             note="No valid candidate websites generated from registry or legal name",
         ), {"requests": 0, "bytes": 0, "latencies_ms": []}
 
+    # Strict B2 priority: if the registry has a declared homepage, it's the sole primary candidate.
+    # Never override or fall back to an email-domain or slug candidate if it fails.
+    if any(c.get("source") == "registry_website" for c in candidates):
+        candidates = [c for c in candidates if c.get("source") == "registry_website"]
+
     total_metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
     last_record: dict[str, Any] | None = None
 
     for candidate in candidates:
         candidate_url = candidate["url"]
         source_tag = candidate["source"]
-        record, metrics = fetch_website(candidate_url, timeout=timeout, max_bytes=max_bytes)
+        if source_tag == "registry_website":
+            truthful_source = "registry_declared_website"
+        elif source_tag == "registry_email_domain":
+            truthful_source = "verified_company_email_domain"
+        else:
+            truthful_source = "verified_name_slug"
+
+        record, metrics = fetch_website(candidate_url, timeout=timeout, max_bytes=max_bytes, source_type=truthful_source)
         total_metrics["requests"] += metrics["requests"]
         total_metrics["bytes"] += metrics["bytes"]
         total_metrics["latencies_ms"].extend(metrics["latencies_ms"])
 
         if record.get("status") == "available":
             record["candidate_source"] = source_tag
+            record["source_type"] = truthful_source
+            record["source_class"] = truthful_source
             # Evaluate identity gate and reverse proof
             gated = apply_website_identity_gate(profile, record)
             web_record = gated["website"]
             if web_record.get("status") == "available":
                 # Successfully passed reverse proof!
-                web_record["source_class"] = f"verified_{source_tag}"
+                web_record["source_class"] = truthful_source
+                web_record["source_type"] = truthful_source
                 return web_record, total_metrics
             else:
                 last_record = web_record
@@ -445,10 +474,13 @@ def fetch_company_website(
     note = "No candidates verified by reverse proof"
     if last_record and last_record.get("note"):
         note = f"Reverse proof rejected candidate: {last_record['note']}"
-    return evidence(
+    res = evidence(
         "website",
         "not_found",
         "company_website_discovery",
         candidates[0]["url"],
         note=note,
-    ), total_metrics
+    )
+    if last_record and "parent_or_group_site" in last_record:
+        res["parent_or_group_site"] = last_record["parent_or_group_site"]
+    return res, total_metrics

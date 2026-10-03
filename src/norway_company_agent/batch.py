@@ -25,17 +25,30 @@ TERMINAL_STATES = {
 def read_organisation_inputs(path: str | Path) -> list[dict[str, Any]]:
     source = Path(path)
     text = source.read_text(encoding="utf-8")
-    values: list[Any]
     if source.suffix == ".json":
         body = json.loads(text)
-        values = body if isinstance(body, list) else body.get("organisation_numbers", [])
+        if isinstance(body, list):
+            values = body
+        elif isinstance(body, dict):
+            values = (
+                body.get("organisation_numbers")
+                or body.get("profiles")
+                or body.get("companies")
+                or body.get("organisations")
+                or []
+            )
+        else:
+            values = []
     elif source.suffix == ".jsonl":
         values = [json.loads(line) for line in text.splitlines() if line.strip()]
     else:
         values = [line.strip() for line in text.splitlines() if line.strip()]
     records = []
     for value in values:
-        org = value.get("organisation_number") if isinstance(value, dict) else value
+        if isinstance(value, dict):
+            org = value.get("organisation_number") or value.get("orgnr") or value.get("organisasjonsnummer")
+        else:
+            org = value
         org = "".join(character for character in str(org or "") if character.isdigit())
         if len(org) != 9:
             raise ValueError(f"Invalid Norwegian organisation number: {value!r}")
@@ -141,6 +154,24 @@ def mark_budget_exhausted(profile: dict[str, Any], modules: Iterable[str]) -> di
     return profile
 
 
+def map_contract_availability(state_or_status: str | None) -> str:
+    """Map internal module/evidence status to official OUTPUT_CONTRACT.md availability vocabulary."""
+    s = str(state_or_status or "").lower()
+    if s in {"available", "complete"}:
+        return "available"
+    if s in {"not_available", "not_found"}:
+        return "not_available"
+    if s in {"not_applicable"}:
+        return "not_applicable"
+    if s.startswith("blocked"):
+        return "blocked"
+    if s in {"ambiguous"}:
+        return "ambiguous"
+    if s in {"failed", "source_error", "budget_exhausted", "submission_error", "error"}:
+        return "failed"
+    return "failed"
+
+
 def terminal_envelope(
     profile: dict[str, Any],
     *,
@@ -148,12 +179,18 @@ def terminal_envelope(
     modules: Iterable[str],
     started_at: str,
     completed_at: str,
+    operations_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    module_states = {}
+    module_states: dict[str, Any] = {}
     for module in modules:
         record = profile.get("evidence", {}).get(module)
+        internal_state = evidence_terminal_state(record)
+        contract_availability = map_contract_availability(internal_state)
+        note = (record or {}).get("note") or internal_state
         module_states[module] = {
-            "state": evidence_terminal_state(record),
+            "availability": contract_availability,
+            "reason": note,
+            "state": internal_state,
             "retry_count": int((record or {}).get("retry_count") or 0),
             "final_timestamp": (record or {}).get("retrieved_at") or completed_at,
         }
@@ -163,9 +200,141 @@ def terminal_envelope(
         entity_state = "budget_exhausted"
     else:
         entity_state = "complete"
-    return {
+
+    # Contract evidence items
+    evidence_items: list[dict[str, Any]] = []
+    for mod_name, mod_rec in profile.get("evidence", {}).items():
+        if isinstance(mod_rec, dict):
+            evidence_items.append({
+                "id": f"ev-{mod_name}",
+                "source_url": mod_rec.get("source_url") or "",
+                "source_class": mod_rec.get("source_class") or mod_rec.get("source_type") or "public_register",
+                "retrieved_at": mod_rec.get("retrieved_at") or completed_at,
+                "content_sha256": mod_rec.get("content_sha256") or "",
+                "claim_span": str(mod_rec.get("note") or mod_name),
+            })
+
+    # Contract claims
+    claims: list[dict[str, Any]] = []
+
+    # 1. Official website claim
+    web_rec = profile.get("evidence", {}).get("website") or {}
+    web_avail = map_contract_availability(web_rec.get("status") or "not_found")
+    web_val = web_rec.get("value") or {}
+    web_url = web_rec.get("source_url") or web_val.get("final_url")
+    claims.append({
+        "field": "official_website",
+        "value": web_url if web_avail == "available" else None,
+        "availability": web_avail,
+        "confidence": float(web_val.get("identity_assessment", {}).get("score", 0.95)) if web_avail == "available" else 0.0,
+        "evidence_ids": ["ev-website"] if "website" in profile.get("evidence", {}) else [],
+        "reason": web_rec.get("note") or web_avail,
+    })
+
+    # If a parent or group website was verified, publish as labelled relation
+    group_site = web_rec.get("parent_or_group_site")
+    if group_site:
+        claims.append({
+            "field": "parent_or_group_site",
+            "value": group_site.get("url"),
+            "relation": "parent_or_group_site",
+            "target_org_number": group_site.get("group_org"),
+            "availability": "available",
+            "confidence": 0.90,
+            "evidence_ids": ["ev-website"],
+            "reason": "candidate domain represents parent or group entity",
+        })
+
+    # 2. Financials claim
+    fin_rec = profile.get("evidence", {}).get("financials") or {}
+    fin_avail = map_contract_availability(fin_rec.get("status") or "not_found")
+    claims.append({
+        "field": "financials",
+        "value": fin_rec.get("value") if fin_avail == "available" else None,
+        "availability": fin_avail,
+        "confidence": 1.0 if fin_avail == "available" else 0.0,
+        "evidence_ids": ["ev-financials"] if "financials" in profile.get("evidence", {}) else [],
+        "reason": fin_rec.get("note") or fin_avail,
+    })
+
+    # 3. Roles claim
+    roles_rec = profile.get("evidence", {}).get("roles") or {}
+    roles_avail = map_contract_availability(roles_rec.get("status") or "not_found")
+    claims.append({
+        "field": "roles",
+        "value": (roles_rec.get("value") or {}).get("roles") if roles_avail == "available" else None,
+        "availability": roles_avail,
+        "confidence": 1.0 if roles_avail == "available" else 0.0,
+        "evidence_ids": ["ev-roles"] if "roles" in profile.get("evidence", {}) else [],
+        "reason": roles_rec.get("note") or roles_avail,
+    })
+
+    # 4. Job openings claim
+    jobs_rec = profile.get("evidence", {}).get("jobs") or {}
+    jobs_avail = map_contract_availability(jobs_rec.get("status") or "not_found")
+    claims.append({
+        "field": "job_openings",
+        "value": (jobs_rec.get("value") or {}).get("openings") if jobs_avail == "available" else None,
+        "availability": jobs_avail,
+        "confidence": 0.95 if jobs_avail == "available" else 0.0,
+        "evidence_ids": ["ev-jobs"] if "jobs" in profile.get("evidence", {}) else [],
+        "reason": jobs_rec.get("note") or jobs_avail,
+    })
+
+    # 5. News / activity claim
+    news_rec = profile.get("evidence", {}).get("news") or {}
+    news_avail = map_contract_availability(news_rec.get("status") or "not_found")
+    claims.append({
+        "field": "news_activity",
+        "value": (news_rec.get("value") or {}).get("items") if news_avail == "available" else None,
+        "availability": news_avail,
+        "confidence": 0.95 if news_avail == "available" else 0.0,
+        "evidence_ids": ["ev-news"] if "news" in profile.get("evidence", {}) else [],
+        "reason": news_rec.get("note") or news_avail,
+    })
+
+    # 6. Reviews claim
+    rev_rec = profile.get("evidence", {}).get("reviews") or {}
+    rev_avail = map_contract_availability(rev_rec.get("status") or "not_found")
+    claims.append({
+        "field": "ratings_reviews",
+        "value": rev_rec.get("value") if rev_avail == "available" else None,
+        "availability": rev_avail,
+        "confidence": 0.95 if rev_avail == "available" else 0.0,
+        "evidence_ids": ["ev-reviews"] if "reviews" in profile.get("evidence", {}) else [],
+        "reason": rev_rec.get("note") or rev_avail,
+    })
+
+    # Operations metrics
+    ops = operations_metrics or {}
+    operations = {
+        "requests": int(ops.get("requests") or profile.get("requests_count") or 0),
+        "runtime_ms": int(ops.get("runtime_ms") or profile.get("runtime_ms") or 0),
+        "third_party_cost_usd": 0.0,
+    }
+
+    # Run metadata
+    terminal_status = "completed" if entity_state == "complete" else entity_state
+    run_meta = {
         "run_id": run_id,
+        "started_at": started_at,
+        "completed_at": completed_at,
+        "terminal_status": terminal_status,
+    }
+
+    changes = profile.get("changes") or []
+    errors = profile.get("errors") or []
+
+    return {
         "organisation_number": profile["organisation_number"],
+        "run": run_meta,
+        "claims": claims,
+        "evidence": evidence_items,
+        "changes": changes,
+        "errors": errors,
+        "operations": operations,
+        # Backward compatibility fields:
+        "run_id": run_id,
         "state": entity_state,
         "started_at": started_at,
         "completed_at": completed_at,
@@ -174,8 +343,9 @@ def terminal_envelope(
     }
 
 
-
 def validate_envelopes(envelopes: list[dict[str, Any]], expected_count: int) -> dict[str, Any]:
+    CONTRACT_AVAILABILITIES = {"available", "not_available", "blocked", "not_applicable", "ambiguous", "failed"}
+    REQUIRED_KEYS = {"organisation_number", "run", "claims", "evidence", "changes", "errors", "operations"}
     orgs = [item.get("organisation_number") for item in envelopes]
     invalid_states = [
         {"organisation_number": item.get("organisation_number"), "state": state.get("state")}
@@ -183,14 +353,33 @@ def validate_envelopes(envelopes: list[dict[str, Any]], expected_count: int) -> 
         for state in item.get("modules", {}).values()
         if state.get("state") not in TERMINAL_STATES
     ]
+    invalid_contract_availabilities = [
+        {"organisation_number": item.get("organisation_number"), "field": c.get("field"), "availability": c.get("availability")}
+        for item in envelopes
+        for c in item.get("claims", [])
+        if c.get("availability") not in CONTRACT_AVAILABILITIES
+    ]
+    missing_contract_keys = [
+        {"organisation_number": item.get("organisation_number"), "missing": list(REQUIRED_KEYS - set(item.keys()))}
+        for item in envelopes
+        if not REQUIRED_KEYS.issubset(item.keys())
+    ]
     checks = {
         "exact_expected_count": len(envelopes) == expected_count,
         "unique_organisation_numbers": len(orgs) == len(set(orgs)),
         "all_entity_states_terminal": all(item.get("state") in TERMINAL_STATES for item in envelopes),
         "all_module_states_terminal": not invalid_states,
         "zero_silent_drops": len(envelopes) == expected_count and len(orgs) == len(set(orgs)),
+        "all_contract_keys_present": not missing_contract_keys,
+        "all_contract_availabilities_valid": not invalid_contract_availabilities,
     }
-    return {"passed": all(checks.values()), "checks": checks, "invalid_states": invalid_states}
+    return {
+        "passed": all(checks.values()),
+        "checks": checks,
+        "invalid_states": invalid_states,
+        "missing_contract_keys": missing_contract_keys,
+        "invalid_contract_availabilities": invalid_contract_availabilities,
+    }
 
 
 def profile_complete_for_modules(profile: dict[str, Any], modules: Iterable[str]) -> bool:

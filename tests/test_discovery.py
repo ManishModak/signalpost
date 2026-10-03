@@ -123,6 +123,36 @@ def test_reverse_proof_rejects_competing_org_number() -> None:
     assert any("different organisation number" in r for r in assessment["reasons"])
 
 
+def test_reverse_proof_rejects_competing_org_number_with_norwegian_spacing() -> None:
+    """Verify that reverse proof rejects a site when a different Norwegian org number appears with standard spacing (XXX XXX XXX)."""
+    profile = {
+        "organisation_number": "987654321",
+        "name": "BERGEN ELEKTRO AS",
+        "municipality": "BERGEN",
+        "evidence": {
+            "registry_live": {
+                "value": {
+                    "business_address": {"postnummer": "5020", "poststed": "BERGEN"},
+                }
+            },
+            "roles": {"value": {"roles": []}},
+            "website": {
+                "status": "available",
+                "value": {
+                    "final_url": "https://www.bergenelektro.no/",
+                    "title": "Bergen Elektro AS",
+                    "main_text_excerpt": "Bergen Elektro AS - Org.nr 912 345 678 MVA. Strandgaten 1, 5020 Bergen.",
+                },
+            },
+        },
+    }
+    assessment = assess_website_identity(profile)
+    assert assessment["publishable"] is False
+    assert assessment["status"] == "rejected_competing_org"
+    assert assessment["score"] < 0.5
+    assert any("different organisation number" in r for r in assessment["reasons"])
+
+
 def test_reverse_proof_rejects_unverified_no_domain() -> None:
     """Verify that a candidate .no domain matching name tokens is rejected if it lacks reverse proof."""
     profile = {

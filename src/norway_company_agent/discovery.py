@@ -67,7 +67,14 @@ def generate_slug_candidates(name: str) -> list[str]:
 
 
 def generate_website_candidates(profile: dict[str, Any], max_candidates: int = 5) -> list[dict[str, str]]:
-    """Generate candidate website URLs from registry, email domain, and legal name."""
+    """Generate candidate website URLs from registry, email domain, and legal name.
+
+    Strict priority rule:
+    - If the registry has a declared homepage, it is the sole candidate domain.
+      We generate protocol and www variations for it, but NEVER fall back to email or slugs.
+    - If no registry homepage exists, we explore verified company email domains,
+      then name-based slug permutations.
+    """
     candidates: list[dict[str, str]] = []
     seen_hosts: set[str] = set()
 
@@ -75,7 +82,8 @@ def generate_website_candidates(profile: dict[str, Any], max_candidates: int = 5
         norm = normalize_homepage(url)
         if not norm:
             return
-        host = (urllib.parse.urlparse(norm).hostname or "").casefold().removeprefix("www.")
+        parsed = urllib.parse.urlparse(norm)
+        host = (parsed.hostname or "").casefold().removeprefix("www.")
         if not host or host in seen_hosts:
             return
         if any(host == b or host.endswith("." + b) for b in BLOCKED_DISCOVERY_HOSTS):
@@ -83,19 +91,20 @@ def generate_website_candidates(profile: dict[str, Any], max_candidates: int = 5
         seen_hosts.add(host)
         candidates.append({"url": norm, "source": source, "host": host})
 
-    # 1. Registry declared website (from bulk or registry_live)
-    reg_web = profile.get("website") or (profile.get("evidence", {}).get("registry_live", {}).get("value") or {}).get("website")
+    # 1. Registry declared website (from bulk, registry_live, or profile)
+    reg_bulk = profile.get("evidence", {}).get("registry", {}).get("value") or {}
+    reg_live = (profile.get("evidence", {}).get("registry_live", {}).get("value") or {})
+    reg_web = profile.get("website") or reg_live.get("website") or reg_bulk.get("hjemmeside")
     if reg_web:
         add_candidate(reg_web, "registry_website")
 
-    # 2. Registry email domain (from registry_live or profile)
-    reg_val = profile.get("evidence", {}).get("registry_live", {}).get("value") or {}
-    email = reg_val.get("email") or profile.get("email")
+    # 2. Registry email domain (from registry_live, bulk, or profile)
+    email = reg_live.get("email") or profile.get("email") or reg_bulk.get("epost")
     if email and "@" in email:
         email_domain = email.split("@")[-1].strip().lower()
         if email_domain and email_domain not in FREE_MAIL_DOMAINS and "." in email_domain:
             add_candidate(f"https://www.{email_domain}", "registry_email_domain")
-            add_candidate(f"http://{email_domain}", "registry_email_domain")
+            add_candidate(f"https://{email_domain}", "registry_email_domain")
 
     # 3. Name-based domain permutations
     name = str(profile.get("name") or "")

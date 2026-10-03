@@ -168,8 +168,26 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
                 has_leader = True
                 break
 
-    detected_orgs = set(re.findall(r"\b[89]\d{8}\b", candidate_text))
-    competing_org = bool(detected_orgs and org_digits and org_digits not in detected_orgs)
+    # Holding company check (name contains HOLDING or NACE starts with 64.2)
+    name_raw = str(profile.get("name") or "")
+    is_holding_name = bool(re.search(r"\bHOLDING\b", name_raw.upper()))
+    nace_val = (
+        profile.get("naeringskode1")
+        or profile.get("industry")
+        or (reg_val.get("naeringskode1"))
+        or (reg_bulk.get("naeringskode1"))
+    )
+    if isinstance(nace_val, dict):
+        nace_code = str(nace_val.get("kode") or "")
+    else:
+        nace_code = str(nace_val or "")
+    is_holding_nace = nace_code.strip().startswith("64.2")
+    is_holding_company = is_holding_name or is_holding_nace
+
+    # Competing and detected org numbers (matches 89XXXXXXX, 89X XXX XXX, 89X.XXX.XXX, 89X-XXX-XXX, and non-breaking spaces)
+    raw_org_matches = re.findall(r"\b([89]\d{2}[\s\u00a0\.-]?\d{3}[\s\u00a0\.-]?\d{3})\b", candidate_text)
+    detected_orgs = {re.sub(r"\D", "", m) for m in raw_org_matches if len(re.sub(r"\D", "", m)) == 9}
+    competing_orgs = detected_orgs - {org_digits} if org_digits else detected_orgs
 
     candidate_source = (
         website.get("candidate_source")
@@ -178,33 +196,103 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     )
     reg_declared_url = (
         profile.get("website")
-        or ((profile.get("evidence", {}).get("registry_live", {}).get("value") or {}).get("website"))
+        or (reg_val.get("website"))
         or reg_bulk.get("hjemmeside")
     )
     declared_host = _normalize_host(reg_declared_url)
     current_host = _normalize_host(value.get("final_url") or website.get("source_url"))
 
-    if candidate_source in {"name_slug", "registry_email_domain"}:
+    if candidate_source in {"verified_name_slug", "name_slug", "verified_company_email_domain", "registry_email_domain"}:
         is_registry_declared = False
     elif declared_host and current_host:
         is_registry_declared = (declared_host == current_host)
     elif declared_host and not current_host:
         is_registry_declared = True
     elif not declared_host and current_host:
-        is_registry_linked_source = str(website.get("source_type") or "").startswith("registry_linked_")
-        is_registry_declared = is_registry_linked_source and (candidate_source != "name_slug") and (website.get("source_type") != "company_website_discovery")
+        is_registry_linked_source = str(website.get("source_type") or "").startswith("registry_declared_") or str(website.get("source_type") or "").startswith("registry_linked_")
+        is_registry_declared = is_registry_linked_source and (candidate_source not in {"name_slug", "verified_name_slug"})
     else:
         is_registry_declared = True
 
     distinctive_core = [t for t in core if t not in {"norge", "norway", "gruppen", "group"}] or core
     has_distinctive_name = bool(distinctive_core and set(distinctive_core).issubset(candidate_tokens))
 
+    # Independent non-name registry matches (must not include the brand or name token itself)
+    core_set = set(core)
+    has_indep_postnummer = bool(has_postnummer)
+    indep_street_tokens = {tok for tok in street_tokens if tok not in core_set}
+    has_indep_street = bool(indep_street_tokens and indep_street_tokens & candidate_tokens)
+    indep_poststeder = {ps for ps in poststeder if not (set(_tokens(ps)) & core_set)}
+    has_indep_poststed = any(set(_tokens(ps)) <= candidate_tokens for ps in indep_poststeder)
+    has_indep_location = bool(has_indep_postnummer or has_indep_street or has_indep_poststed)
+
+    has_indep_phone = bool(has_phone)
+
+    has_indep_leader = False
+    for r in leader_roles:
+        r_name = r.get("name")
+        if isinstance(r_name, str):
+            ltok = [t for t in _tokens(r_name) if t not in core_set]
+            if len(ltok) >= 2 and set(ltok) <= candidate_tokens:
+                has_indep_leader = True
+                break
+
+    has_indep_email = False
+    if candidate_source not in {"verified_company_email_domain", "registry_email_domain"}:
+        has_indep_email = bool(has_email)
+
+    independent_matches_count = sum([has_indep_location, has_indep_phone, has_indep_leader, has_indep_email])
+
+    # Parent/group check if candidate has competing org number or represents parent group brand
+    overordnet_enhet = str(
+        profile.get("overordnet_enhet")
+        or reg_val.get("overordnetEnhet")
+        or reg_bulk.get("overordnetEnhet")
+        or ""
+    ).strip()
+    is_parent_or_group = False
+    group_org = None
+
+    # Check if candidate represents parent group brand rather than subsidiary
+    # E.g. target company is "Å ENERGI VANNKRAFT AS", site is "aenergi.no" (Å Energi)
+    # If org number is not on the site, and the site title/host matches the brand stem
+    # but omits a material distinguishing token of the subsidiary:
+    candidate_host_and_title = set(_tokens(value.get("title") or "") + _tokens(current_host))
+    core_distinctive = [t for t in core if t not in {"gruppen", "group", "konsern", "norge", "norway"}]
+    stem_matched = [t for t in core_distinctive if t in candidate_host_and_title or any(t in tok for tok in candidate_host_and_title)]
+    stem_omitted = [t for t in core_distinctive if t not in candidate_host_and_title and not any(t in tok for tok in candidate_host_and_title)]
+    is_parent_brand_stem = bool(
+        (not org_digits or org_digits not in compact_candidate)
+        and not exact_homepage_name
+        and len(core_distinctive) >= 2
+        and len(stem_matched) >= 1
+        and len(stem_omitted) >= 1
+    )
+
+    is_competing_org = False
+    if competing_orgs and (not org_digits or org_digits not in detected_orgs):
+        if overordnet_enhet and overordnet_enhet in competing_orgs:
+            is_parent_or_group = True
+            group_org = overordnet_enhet
+        else:
+            is_competing_org = True
+    elif is_parent_brand_stem:
+        is_parent_or_group = True
+        group_org = sorted(competing_orgs)[0] if competing_orgs else None
+
+    # Evaluation Rules
     if any(marker in normalized_raw for marker in parked_markers):
         score = 0.1
         reasons.append("captured page is a parked, for-sale, or generic hosting placeholder")
-    elif competing_org:
+    elif is_parent_or_group:
+        score = 0.5
+        reasons.append(f"candidate domain discloses parent or group organisation number ({group_org}); labelled as parent_or_group_site relation, not official_website")
+    elif is_competing_org:
         score = 0.2
         reasons.append(f"different organisation number found on candidate domain ({list(detected_orgs)[:2]})")
+    elif is_holding_company and (not org_digits or org_digits not in compact_candidate):
+        score = 0.1
+        reasons.append("holding company (name contains HOLDING or NACE 64.2x) requires exact 9-digit organisation number on website")
     elif is_business_sports_club and "bedriftsidrett" not in normalized_candidate_text and "b i l" not in normalized_candidate_text:
         score = 0.3
         reasons.append("business sports-club entity points to the operating company's site without club evidence")
@@ -217,36 +305,60 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     elif org_digits and org_digits in compact_candidate:
         score = 0.85
         reasons.append("organisation number appears on secondary page, but homepage represents group or parent entity")
-    elif has_distinctive_name and (has_location or has_phone or has_leader or has_email) and substantive_homepage:
+    elif candidate_source in {"verified_company_email_domain", "registry_email_domain", "verified_name_slug", "name_slug"}:
+        # Rule for email-domain or slug candidates without org number:
+        # Requires exact legal name + at least TWO independent non-name registry matches
+        if exact_homepage_name and independent_matches_count >= 2 and substantive_homepage:
+            score = 0.92
+            reasons.append(f"discovered candidate verified with exact legal name plus {independent_matches_count} independent registry matches (location={has_indep_location}, phone={has_indep_phone}, leader={has_indep_leader})")
+        else:
+            score = 0.4
+            reasons.append(f"discovered candidate lacks org number and lacks exact legal name + 2 independent non-name registry matches (exact_name={exact_homepage_name}, indep_matches={independent_matches_count})")
+    elif has_distinctive_name and independent_matches_count >= 1 and substantive_homepage:
         score = 0.95
-        reasons.append(f"distinctive legal-name tokens verified with independent reverse-proof signals (location={has_location}, phone={has_phone}, leader={has_leader}, email={has_email})")
-    elif is_registry_declared and len(core) >= 2 and exact_homepage_name:
+        reasons.append(f"distinctive legal-name tokens verified with independent reverse-proof signals (matches={independent_matches_count})")
+    elif is_registry_declared and len(core) >= 2 and exact_homepage_name and substantive_homepage and independent_matches_count >= 1:
         score = 0.95
+        reasons.append(f"all normalized legal-name tokens verified on registry-declared homepage with independent signal (indep_matches={independent_matches_count})")
+    elif is_registry_declared and len(core) >= 2 and exact_homepage_name and substantive_homepage:
+        score = 0.90
         reasons.append("all normalized legal-name tokens appear together on registry-declared homepage")
-    elif is_registry_declared and len(core) == 1 and exact_homepage_name and substantive_homepage:
-        score = 0.95
-        reasons.append("single distinctive legal-name token verified on registry-declared homepage")
+    elif is_registry_declared and len(core) == 1 and exact_homepage_name and substantive_homepage and independent_matches_count >= 1:
+        score = 0.90
+        reasons.append("single distinctive legal-name token verified on registry-declared homepage with independent signal")
     elif exact_homepage_name:
         score = 0.80
         reasons.append("legal name appears on candidate domain but lacks independent reverse-proof verification")
     elif ratio >= 0.75 and len(overlap) >= 2:
-        score = 0.85
+        score = 0.50
         reasons.append("most legal-name tokens appear, but exact identity is incomplete")
-    elif ratio >= 0.5 and len(overlap) >= 2:
-        score = 0.65
-        reasons.append("partial legal-name overlap only")
     else:
-        score = 0.3
+        score = 0.30
         reasons.append("candidate website lacks strong exact-entity identity evidence")
-    status = "exact" if score >= 0.9 else "review" if score >= 0.8 else "related_or_uncertain"
+
+    if is_parent_or_group:
+        status = "parent_or_group_site"
+        publishable = False
+    elif is_holding_company and (not org_digits or org_digits not in compact_candidate):
+        status = "rejected_holding_without_org_nr"
+        publishable = False
+    elif is_competing_org:
+        status = "rejected_competing_org"
+        publishable = False
+    else:
+        status = "exact" if score >= 0.9 else "review" if score >= 0.8 else "related_or_uncertain"
+        publishable = (status == "exact")
+
     return {
         "status": status,
         "score": score,
-        "publishable": status == "exact",
+        "publishable": publishable,
+        "group_org": group_org,
         "legal_name_tokens": core,
         "matched_tokens": overlap,
+        "independent_matches_count": independent_matches_count,
         "reasons": reasons,
-        "method": "deterministic_name_org_evidence_v2",
+        "method": "deterministic_name_org_evidence_v3",
     }
 
 
@@ -296,7 +408,15 @@ def apply_website_identity_gate(profile: dict[str, Any], website: dict[str, Any]
         for item in social_assessments
         if assessment["publishable"] and item["publishable"]
     ]
-    if not assessment["publishable"]:
+    if assessment.get("status") == "parent_or_group_site":
+        website["status"] = "not_found"
+        website["note"] = f"parent_or_group_site: candidate domain belongs to group/parent entity ({assessment.get('group_org')})"
+        website["parent_or_group_site"] = {
+            "relation": "parent_or_group_site",
+            "group_org": assessment.get("group_org"),
+            "url": value.get("final_url") or website.get("source_url"),
+        }
+    elif not assessment["publishable"]:
         website["status"] = "not_found"
         website["note"] = f"identity_gate_rejected: {assessment.get('status', 'unpublishable')}"
     website["value"] = value
