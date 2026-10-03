@@ -32,11 +32,15 @@ from norway_company_agent.jobs import fetch_company_jobs
 from norway_company_agent.news import fetch_company_news
 from norway_company_agent.official import fetch_official_modules
 from norway_company_agent.reviews import fetch_company_reviews
+from norway_company_agent.synthesis import synthesize_company_profile
+from norway_company_agent.viewer import generate_html_viewer
 from norway_company_agent.website import fetch_company_website, fetch_website
 
 from eval.scorer import (
     calculate_per_family_coverage,
     compute_competition_proxy_score,
+    evaluate_synthesis,
+    evaluate_ux,
 )
 
 
@@ -114,6 +118,9 @@ def run_eval(
             reviews_record, reviews_metrics = fetch_company_reviews(profile, website_record, cache_dir=fagfolk_cache)
             profile["evidence"]["reviews"] = reviews_record
 
+        # Generate structured executive synthesis with sentence citations
+        profile["synthesis"] = synthesize_company_profile(profile)
+
         metric = {
             "requests": len(metrics) + website_metrics["requests"] + jobs_metrics["requests"] + news_metrics["requests"] + reviews_metrics["requests"],
             "bytes": sum(m.bytes_received for m in metrics) + website_metrics["bytes"] + jobs_metrics["bytes"] + news_metrics["bytes"] + reviews_metrics["bytes"],
@@ -148,6 +155,11 @@ def run_eval(
     envelopes_output = out / f"{set_name}-envelopes.jsonl"
     write_jsonl(profiles_output, ordered_profiles)
     write_jsonl(envelopes_output, envelopes)
+
+    # Generate self-contained responsive HTML viewer
+    viewer_output = out / f"{set_name}-viewer.html"
+    generate_html_viewer(envelopes, viewer_output, title=f"Signalpost Intelligence Viewer — {set_name.upper()}")
+    generate_html_viewer(envelopes, out / "viewer.html", title="Signalpost Intelligence Viewer")
 
     latencies = sorted(operations.pop("latencies_ms"))
     p50_ms = latencies[len(latencies) // 2] if latencies else 0.0
@@ -189,11 +201,16 @@ def run_eval(
                     elif gold_web is None:
                         wrong_company_count += 1
 
+    synthesis_eval = evaluate_synthesis(ordered_profiles)
+    ux_eval = evaluate_ux(out, envelopes)
+
     proxy_score = compute_competition_proxy_score(
         coverage=coverage,
         operations=operations,
         validation=validation,
         gold_wrong_count=wrong_company_count,
+        synthesis_eval=synthesis_eval,
+        ux_eval=ux_eval,
     )
 
     report = {
@@ -204,6 +221,8 @@ def run_eval(
         "validation": validation,
         "operations": operations,
         "coverage": coverage,
+        "synthesis": synthesis_eval,
+        "ux": ux_eval,
         "wrong_company_count": wrong_company_count,
         "proxy_score": proxy_score,
     }
@@ -232,6 +251,8 @@ def run_eval(
     print("-" * 60)
     print(f"Evidence Completeness Rate: {coverage.get('evidence_completeness_rate', 0.0)*100:.1f}%")
     print(f"Wrong Company Publications: {wrong_company_count}")
+    print(f"Synthesis Score:            {synthesis_eval['score']:.2f} / 12.00 (Coverage: {synthesis_eval.get('coverage_rate', 0.0)*100:.1f}%)")
+    print(f"UX & Viewer Score:          {ux_eval['score']:.2f} / 8.00 (Viewer: {viewer_output.name})")
     print("-" * 60)
     print(f"COMPETITION PROXY SCORE: {proxy_score['total_score']} / 100.0")
     print(f"  Recall & Coverage (max 50):     {proxy_score['breakdown']['recall_and_coverage']['score']}")

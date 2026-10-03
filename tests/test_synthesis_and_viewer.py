@@ -1,0 +1,282 @@
+"""Tests for Milestone 4 Synthesis, HTML Viewer, and dynamic Scorer evaluation."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from norway_company_agent.synthesis import build_claims_index, synthesize_company_profile
+from norway_company_agent.viewer import generate_html_viewer
+from eval.scorer import evaluate_synthesis, evaluate_ux, compute_competition_proxy_score
+
+
+def _make_sample_profile(full: bool = True) -> dict[str, Any]:
+    evidence: dict[str, Any] = {
+        "registry_live": {
+            "status": "available",
+            "source_url": "https://data.brreg.no/enhetsregisteret/api/enheter/985589003",
+            "retrieved_at": "2026-10-03T10:00:00Z",
+            "content_sha256": "a" * 64,
+            "value": {
+                "organisation_number": "985589003",
+                "name": "ARKITEKTFIRMA JON VIKØREN AS",
+                "org_form": {"code": "AS"},
+                "nace": {"code": "71.112", "description": "Arkitektvirksomhet"},
+                "business_address": {"municipality": "SOGNDAL"},
+                "registration_date": "2003-05-15",
+            },
+        },
+        "financials": {
+            "status": "available" if full else "not_available",
+            "source_url": "https://data.brreg.no/regnskapsregisteret/regnskap/985589003",
+            "retrieved_at": "2026-10-03T10:00:00Z",
+            "content_sha256": "b" * 64,
+            "value": {
+                "records": [
+                    {
+                        "year": 2024,
+                        "sales_revenue": 4500000.0,
+                        "operating_profit": 620000.0,
+                        "total_equity": 1800000.0,
+                        "total_assets": 2900000.0,
+                    }
+                ]
+            } if full else {},
+        },
+        "roles": {
+            "status": "available",
+            "source_url": "https://data.brreg.no/enhetsregisteret/api/enheter/985589003/roller",
+            "retrieved_at": "2026-10-03T10:00:00Z",
+            "content_sha256": "c" * 64,
+            "value": {
+                "roles": [
+                    {"type": "DAGL", "type_description": "Daglig leder", "name": "Jon Vikøren"},
+                    {"type": "LEDE", "type_description": "Styrets leder", "name": "Jon Vikøren"},
+                ]
+            },
+        },
+        "locations": {
+            "status": "available",
+            "source_url": "https://data.brreg.no/enhetsregisteret/api/underenheter?overordnetEnhet=985589003",
+            "retrieved_at": "2026-10-03T10:00:00Z",
+            "content_sha256": "d" * 64,
+            "value": {
+                "locations": [{"city": "SOGNDAL"}]
+            },
+        },
+        "website": {
+            "status": "available" if full else "not_found",
+            "source_url": "https://www.arkjv.no/",
+            "retrieved_at": "2026-10-03T10:00:00Z",
+            "content_sha256": "e" * 64,
+            "value": {
+                "final_url": "https://www.arkjv.no/",
+                "description": "Arkitektkontor med erfaring i bolig og næringsbygg",
+                "identity_assessment": {"publishable": True},
+                "social_links": [{"platform": "linkedin", "url": "https://linkedin.com/company/arkjv"}],
+            } if full else {},
+        },
+        "jobs": {
+            "status": "available" if full else "not_found",
+            "source_url": "https://www.arkjv.no/karriere",
+            "retrieved_at": "2026-10-03T10:00:00Z",
+            "content_sha256": "f" * 64,
+            "value": {
+                "hiring_active": True,
+                "job_count": 1,
+                "workforce_headcount": 5,
+                "notes": "1 active job vacancies detected",
+            } if full else {},
+        },
+        "news": {
+            "status": "not_found",
+            "source_url": "",
+            "retrieved_at": "2026-10-03T10:00:00Z",
+            "content_sha256": "",
+            "value": {},
+        },
+        "reviews": {
+            "status": "available" if full else "not_found",
+            "source_url": "https://www.fagfolkguiden.no/bedrift/arkitektfirma-jon-vikoren-as-985589003",
+            "retrieved_at": "2026-10-03T10:00:00Z",
+            "content_sha256": "g" * 64,
+            "value": {
+                "reviews_found": True,
+                "aggregate_rating": 4.8,
+                "review_count": 6,
+                "quality_score": "Totalscore 95 / 100",
+            } if full else {},
+        },
+    }
+    return {
+        "organisation_number": "985589003",
+        "name": "ARKITEKTFIRMA JON VIKØREN AS",
+        "created_at": "2026-10-03T10:00:00Z",
+        "evidence": evidence,
+    }
+
+
+def test_claims_index_generation() -> None:
+    """Verify that build_claims_index generates deterministic claims with complete provenance."""
+    profile = _make_sample_profile(full=True)
+    claims = build_claims_index(profile)
+
+    expected_ids = {
+        "CLM-ID-01", "CLM-FIN-01", "CLM-ROL-01", "CLM-LOC-01",
+        "CLM-WEB-01", "CLM-JOB-01", "CLM-NWS-01", "CLM-REV-01", "CLM-CHG-01"
+    }
+    assert set(claims.keys()) == expected_ids
+
+    for cid, claim in claims.items():
+        assert claim["claim_id"] == cid
+        assert "status" in claim
+        assert "fact_summary" in claim
+        assert len(claim["fact_summary"]) > 0
+        if claim["status"] == "available":
+            assert claim["source_url"] != ""
+            assert claim["retrieved_at"] != ""
+            assert len(claim["content_sha256"]) > 0
+
+
+def test_synthesis_sentence_citations() -> None:
+    """Verify synthesis produces cohesive text with strictly valid sentence-level citations."""
+    profile = _make_sample_profile(full=True)
+    synth = synthesize_company_profile(profile)
+
+    assert "summary_text" in synth
+    assert len(synth["summary_text"]) > 100
+    assert synth["valid_citations"] is True
+    assert len(synth["cited_ids"]) >= 5
+
+    # Every sentence should carry at least one [CLM-...] citation or honest notes
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", synth["summary_text"]) if s.strip()]
+    for s in sentences:
+        citations = re.findall(r"\[(CLM-[A-Z0-9]+-[0-9]+)\]", s)
+        assert citations or "Unobserved parameters" in s or "All primary field families" in s, f"Sentence missing citation: {s}"
+
+    # Verify structured sections
+    sec = synth["sections"]
+    assert "what_it_does" in sec
+    assert "latest_numbers" in sec
+    assert "leadership" in sec
+    assert "hiring" in sec
+    assert "changes" in sec
+    assert "unknowns" in sec
+
+
+def test_synthesis_honest_unknowns() -> None:
+    """Verify that absent data produces honest unknown notes without hallucinations."""
+    sparse_profile = _make_sample_profile(full=False)
+    synth = synthesize_company_profile(sparse_profile)
+
+    assert synth["valid_citations"] is True
+    sec = synth["sections"]
+    unknown_items = sec["unknowns"]["items"]
+    assert any("Website: unverified" in item for item in unknown_items)
+    assert any("Financials: annual statutory accounts" in item for item in unknown_items)
+    assert any("Hiring: active recruitment" in item for item in unknown_items)
+    assert any("Reviews: public ratings" in item for item in unknown_items)
+
+    # Narrative explicitly acknowledges missing states
+    assert "not publicly filed or currently unavailable" in synth["summary_text"]
+    assert "No active hiring postings" in synth["summary_text"]
+
+
+def test_html_viewer_generation() -> None:
+    """Verify that generate_html_viewer creates a self-contained offline HTML file."""
+    profile = _make_sample_profile(full=True)
+    profile["synthesis"] = synthesize_company_profile(profile)
+    envelope = {
+        "run_id": "test-run",
+        "organisation_number": profile["organisation_number"],
+        "state": "complete",
+        "started_at": "2026-10-03T10:00:00Z",
+        "completed_at": "2026-10-03T10:00:05Z",
+        "modules": {},
+        "profile": profile,
+    }
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        viewer_path = Path(tmpdir) / "test-viewer.html"
+        generate_html_viewer([envelope], viewer_path, title="Signalpost Test Viewer")
+
+        assert viewer_path.exists()
+        content = viewer_path.read_text(encoding="utf-8")
+        assert len(content) > 10_000
+        assert "<!DOCTYPE html>" in content
+        assert "Signalpost Test Viewer" in content
+        assert "searchInput" in content
+        assert "scrollToClaim" in content
+        assert "compareTable" in content
+        assert "changesList" in content
+        # Zero external CDN dependencies
+        assert "https://cdn." not in content
+        assert "https://fonts.googleapis.com" not in content
+        assert "https://unpkg.com" not in content
+
+
+def test_scorer_synthesis_and_ux_evaluation() -> None:
+    """Verify that eval/scorer grades synthesis and UX dynamically."""
+    profile = _make_sample_profile(full=True)
+    profile["synthesis"] = synthesize_company_profile(profile)
+    envelope = {
+        "run_id": "test-run",
+        "organisation_number": profile["organisation_number"],
+        "state": "complete",
+        "started_at": "2026-10-03T10:00:00Z",
+        "completed_at": "2026-10-03T10:00:05Z",
+        "modules": {},
+        "profile": profile,
+    }
+
+    # Evaluate synthesis
+    synth_res = evaluate_synthesis([profile])
+    assert synth_res["score"] == 12.0
+    assert synth_res["coverage_rate"] == 1.0
+    assert synth_res["valid_citations_rate"] == 1.0
+
+    # Evaluate UX
+    with tempfile.TemporaryDirectory() as tmpdir:
+        viewer_path = Path(tmpdir) / "viewer.html"
+        generate_html_viewer([envelope], viewer_path)
+        ux_res = evaluate_ux(tmpdir, [envelope])
+        assert ux_res["score"] == 8.0
+        assert ux_res["viewer_found"] is True
+
+    # Test full proxy score integration
+    coverage = {
+        "official_identity": {"rate": 1.0, "covered": 1},
+        "financials": {"rate": 1.0, "covered": 1},
+        "roles": {"rate": 1.0, "covered": 1},
+        "locations": {"rate": 1.0, "covered": 1},
+        "verified_website": {"rate": 1.0, "covered": 1},
+        "owned_profiles": {"rate": 1.0, "covered": 1},
+        "workforce_jobs": {"rate": 1.0, "covered": 1},
+        "news_activity": {"rate": 0.0, "covered": 0},
+        "ratings_reviews": {"rate": 1.0, "covered": 1},
+        "evidence_completeness_rate": 1.0,
+    }
+    ops = {"p50_ms": 100, "p95_ms": 200, "requests": 10, "third_party_cost_usd": 0.0}
+    val = {"passed": True, "checks": {"zero_silent_drops": True}}
+
+    score = compute_competition_proxy_score(
+        coverage=coverage,
+        operations=ops,
+        validation=val,
+        gold_wrong_count=0,
+        synthesis_eval=synth_res,
+        ux_eval=ux_res,
+    )
+    assert score["breakdown"]["synthesis"]["score"] == 12.0
+    assert score["breakdown"]["ux"]["score"] == 8.0
+    assert score["total_score"] >= 65.0
+    assert score["qualified"] is True

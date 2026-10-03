@@ -1,0 +1,409 @@
+"""Deterministic, citation-grounded synthesis module for Norwegian company intelligence profiles.
+
+Generates structured executive summaries and grounded claims with sentence-level
+citations, explicitly documenting unknown states without hallucination.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+
+def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Build a deterministic, citation-ready claims index for all accepted evidence records."""
+    claims: dict[str, dict[str, Any]] = {}
+    evidence = profile.get("evidence", {})
+    org_nr = profile.get("organisation_number", "")
+    legal_name = profile.get("name", "")
+
+    # 1. Official Registry Claim [CLM-ID-01]
+    reg_rec = evidence.get("registry_live") or evidence.get("registry") or {}
+    reg_val = reg_rec.get("value") or {}
+    reg_status = reg_rec.get("status", "not_found")
+    if reg_status == "available" and reg_val:
+        nace = reg_val.get("nace") or {}
+        nace_desc = nace.get("description") or nace.get("beskrivelse") or "Unspecified sector"
+        nace_code = nace.get("code") or nace.get("kode") or ""
+        org_form = reg_val.get("org_form") or reg_val.get("organisasjonsform") or {}
+        form_code = org_form.get("code") or org_form.get("kode") or "AS"
+        reg_date = reg_val.get("registration_date") or reg_val.get("registreringsdatoEnhetsregisteret") or "Unknown"
+        municipality = (reg_val.get("business_address") or reg_val.get("forretningsadresse") or {}).get("municipality") or "Norway"
+
+        fact_summary = (
+            f"{legal_name} ({org_nr}) is a registered Norwegian {form_code} in {municipality}, "
+            f"established {reg_date}, operating under NACE {nace_code} ({nace_desc})."
+        )
+    else:
+        fact_summary = f"Official registry record for {org_nr} is unavailable."
+
+    claims["CLM-ID-01"] = {
+        "claim_id": "CLM-ID-01",
+        "family": "official_identity",
+        "title": "Official Entity Registration",
+        "status": reg_status,
+        "source_url": reg_rec.get("source_url") or f"https://data.brreg.no/enhetsregisteret/api/enheter/{org_nr}",
+        "retrieved_at": reg_rec.get("retrieved_at") or profile.get("created_at") or "",
+        "content_sha256": reg_rec.get("content_sha256") or "",
+        "fact_summary": fact_summary,
+    }
+
+    # 2. Financial Accounts Claim [CLM-FIN-01]
+    fin_rec = evidence.get("financials") or {}
+    fin_val = fin_rec.get("value") or {}
+    fin_status = fin_rec.get("status", "not_found")
+    records = fin_val.get("records") or []
+    if fin_status == "available" and records:
+        latest = records[0]
+        year = latest.get("year", "latest")
+        rev = latest.get("sales_revenue") or latest.get("salgsinntekter") or latest.get("total_operating_income")
+        profit = latest.get("operating_profit") or latest.get("driftsresultat") or latest.get("annual_profit")
+        equity = latest.get("total_equity") or latest.get("egenkapital")
+        assets = latest.get("total_assets") or latest.get("sum_eiendeler")
+        currency = latest.get("currency", "NOK")
+
+        parts = [f"Fiscal year {year}"]
+        if rev is not None:
+            parts.append(f"revenue: {rev:,.0f} {currency}")
+        if profit is not None:
+            parts.append(f"profit: {profit:,.0f} {currency}")
+        if equity is not None:
+            parts.append(f"equity: {equity:,.0f} {currency}")
+        if assets is not None:
+            parts.append(f"total assets: {assets:,.0f} {currency}")
+        fact_summary = f"Latest annual accounts ({'; '.join(parts)})."
+    else:
+        fact_summary = f"Annual statutory accounts are not available in public registry (status: {fin_status})."
+
+    claims["CLM-FIN-01"] = {
+        "claim_id": "CLM-FIN-01",
+        "family": "financials",
+        "title": "Annual Statutory Accounts",
+        "status": fin_status,
+        "source_url": fin_rec.get("source_url") or f"https://data.brreg.no/regnskapsregisteret/regnskap/{org_nr}",
+        "retrieved_at": fin_rec.get("retrieved_at") or profile.get("created_at") or "",
+        "content_sha256": fin_rec.get("content_sha256") or "",
+        "fact_summary": fact_summary,
+    }
+
+    # 3. Leadership & Roles Claim [CLM-ROL-01]
+    roles_rec = evidence.get("roles") or {}
+    roles_val = roles_rec.get("value") or {}
+    roles_status = roles_rec.get("status", "not_found")
+    role_list = roles_val.get("roles") or []
+    if roles_status == "available" and role_list:
+        def _get_name(r: dict) -> str | None:
+            n = r.get("name")
+            if isinstance(n, str):
+                return n.strip() or None
+            if isinstance(n, (list, tuple)):
+                return " ".join(str(x) for x in n if x).strip() or None
+            if isinstance(n, dict):
+                return " ".join(str(v) for v in n.values() if v).strip() or None
+            return None
+
+        ceo = None
+        chair = None
+        for r in role_list:
+            r_desc = str(r.get("role") or r.get("type_description") or "").lower()
+            r_code = str(r.get("role_code") or r.get("type") or "").upper()
+            n = _get_name(r)
+            if not ceo and ("daglig" in r_desc or r_code == "DAGL"):
+                ceo = n
+            if not chair and ("styrets" in r_desc or r_code == "LEDE"):
+                chair = n
+
+        members = []
+        for r in role_list:
+            n = _get_name(r)
+            if n and n != ceo and n != chair and n not in members:
+                members.append(n)
+
+        leadership_parts = []
+        if ceo:
+            leadership_parts.append(f"General Manager / CEO: {ceo}")
+        if chair:
+            leadership_parts.append(f"Board Chair: {chair}")
+        if members:
+            leadership_parts.append(f"Board members: {len(members)}")
+        fact_summary = f"Corporate leadership structure ({'; '.join(leadership_parts) if leadership_parts else f'{len(role_list)} registered roles'})"
+    else:
+        fact_summary = f"Corporate roles and board members not found (status: {roles_status})"
+
+    claims["CLM-ROL-01"] = {
+        "claim_id": "CLM-ROL-01",
+        "family": "roles",
+        "title": "Corporate Governance & Roles",
+        "status": roles_status,
+        "source_url": roles_rec.get("source_url") or f"https://data.brreg.no/enhetsregisteret/api/enheter/{org_nr}/roller",
+        "retrieved_at": roles_rec.get("retrieved_at") or profile.get("created_at") or "",
+        "content_sha256": roles_rec.get("content_sha256") or "",
+        "fact_summary": fact_summary,
+    }
+
+    # 4. Locations & Subunits Claim [CLM-LOC-01]
+    loc_rec = evidence.get("locations") or {}
+    loc_val = loc_rec.get("value") or {}
+    loc_status = loc_rec.get("status", "not_found")
+    subunits = loc_val.get("locations") or []
+    if loc_status == "available" and subunits:
+        sub_count = len(subunits)
+        cities = list(dict.fromkeys(s.get("city") or s.get("poststed") for s in subunits if s.get("city") or s.get("poststed")))
+        cities_str = f" in {', '.join(cities[:3])}" if cities else ""
+        fact_summary = f"Operates {sub_count} registered business subunit establishment(s){cities_str}."
+    else:
+        fact_summary = f"No separate subunit establishments registered (status: {loc_status})."
+
+    claims["CLM-LOC-01"] = {
+        "claim_id": "CLM-LOC-01",
+        "family": "locations",
+        "title": "Registered Locations & Subunits",
+        "status": loc_status,
+        "source_url": loc_rec.get("source_url") or f"https://data.brreg.no/enhetsregisteret/api/underenheter?overordnetEnhet={org_nr}",
+        "retrieved_at": loc_rec.get("retrieved_at") or profile.get("created_at") or "",
+        "content_sha256": loc_rec.get("content_sha256") or "",
+        "fact_summary": fact_summary,
+    }
+
+    # 5. Verified Corporate Website [CLM-WEB-01]
+    web_rec = evidence.get("website") or {}
+    web_val = web_rec.get("value") or {}
+    web_status = web_rec.get("status", "not_found")
+    is_publishable = (web_val.get("identity_assessment") or {}).get("publishable", False) if "identity_assessment" in web_val else (web_status == "available")
+    if web_status == "available" and is_publishable:
+        final_url = web_val.get("final_url") or web_val.get("requested_url")
+        desc = web_val.get("description") or web_val.get("title") or "Verified company website"
+        socials = web_val.get("social_links") or []
+        social_platforms = [s.get("platform") for s in socials if s.get("platform")]
+        social_str = f" with verified owned profiles ({', '.join(social_platforms)})" if social_platforms else ""
+        fact_summary = f"Verified corporate website at {final_url} ('{desc[:100]}'){social_str}."
+    else:
+        fact_summary = f"No verified corporate website established for entity (status: not_found)."
+
+    claims["CLM-WEB-01"] = {
+        "claim_id": "CLM-WEB-01",
+        "family": "verified_website",
+        "title": "Corporate Website & Owned Profiles",
+        "status": "available" if (web_status == "available" and is_publishable) else "not_found",
+        "source_url": web_val.get("final_url") or web_val.get("requested_url") or "",
+        "retrieved_at": web_rec.get("retrieved_at") or profile.get("created_at") or "",
+        "content_sha256": web_rec.get("content_sha256") or "",
+        "fact_summary": fact_summary,
+    }
+
+    # 6. Workforce & Hiring Openings [CLM-JOB-01]
+    jobs_rec = evidence.get("jobs") or {}
+    jobs_val = jobs_rec.get("value") or {}
+    jobs_status = jobs_rec.get("status", "not_found")
+    if jobs_status == "available" and jobs_val:
+        hiring = jobs_val.get("hiring_active", False)
+        job_count = jobs_val.get("job_count", 0)
+        headcount = jobs_val.get("workforce_headcount")
+        career_url = jobs_val.get("career_url")
+
+        workforce_parts = []
+        if headcount is not None:
+            workforce_parts.append(f"Workforce size: {headcount} employees")
+        if hiring and job_count > 0:
+            workforce_parts.append(f"Active recruitment: {job_count} open vacancy posting(s)")
+        elif career_url:
+            workforce_parts.append(f"Dedicated careers portal maintained at {career_url}")
+        else:
+            workforce_parts.append("No active recruitment vacancies posted")
+        fact_summary = f"Workforce status ({'; '.join(workforce_parts)})."
+    else:
+        fact_summary = f"No active recruitment postings or workforce disclosures found (status: not_found)."
+
+    claims["CLM-JOB-01"] = {
+        "claim_id": "CLM-JOB-01",
+        "family": "workforce_jobs",
+        "title": "Workforce & Recruitment Openings",
+        "status": jobs_status,
+        "source_url": jobs_rec.get("source_url") or "",
+        "retrieved_at": jobs_rec.get("retrieved_at") or profile.get("created_at") or "",
+        "content_sha256": jobs_rec.get("content_sha256") or "",
+        "fact_summary": fact_summary,
+    }
+
+    # 7. Recent News & Corporate Activity [CLM-NWS-01]
+    news_rec = evidence.get("news") or {}
+    news_val = news_rec.get("value") or {}
+    news_status = news_rec.get("status", "not_found")
+    if news_status == "available" and news_val and news_val.get("recent_news_found"):
+        art_count = news_val.get("articles_count", 0)
+        articles = news_val.get("articles") or []
+        first_title = articles[0].get("title") if articles else "Company update"
+        fact_summary = f"Published {art_count} recent corporate news/press article(s); latest: '{first_title[:80]}'."
+    else:
+        fact_summary = f"No recent corporate news or press articles detected (status: not_found)."
+
+    claims["CLM-NWS-01"] = {
+        "claim_id": "CLM-NWS-01",
+        "family": "news_activity",
+        "title": "Recent News & Activity",
+        "status": news_status,
+        "source_url": news_rec.get("source_url") or "",
+        "retrieved_at": news_rec.get("retrieved_at") or profile.get("created_at") or "",
+        "content_sha256": news_rec.get("content_sha256") or "",
+        "fact_summary": fact_summary,
+    }
+
+    # 8. Customer Ratings & Directory Reviews [CLM-REV-01]
+    rev_rec = evidence.get("reviews") or {}
+    rev_val = rev_rec.get("value") or {}
+    rev_status = rev_rec.get("status", "not_found")
+    if rev_status == "available" and rev_val and rev_val.get("reviews_found"):
+        rating = rev_val.get("aggregate_rating")
+        count = rev_val.get("review_count")
+        quality = rev_val.get("quality_score")
+        rating_parts = []
+        if rating is not None:
+            rating_parts.append(f"Aggregate rating: {rating}/5.0 ({count or 0} reviews)")
+        if quality:
+            rating_parts.append(f"Directory quality score: {quality}")
+        fact_summary = f"Customer reviews verified ({'; '.join(rating_parts)})."
+    else:
+        fact_summary = f"No public customer reviews or directory rating observed (status: not_found)."
+
+    claims["CLM-REV-01"] = {
+        "claim_id": "CLM-REV-01",
+        "family": "ratings_reviews",
+        "title": "Customer Ratings & Reviews",
+        "status": rev_status,
+        "source_url": rev_rec.get("source_url") or "",
+        "retrieved_at": rev_rec.get("retrieved_at") or profile.get("created_at") or "",
+        "content_sha256": rev_rec.get("content_sha256") or "",
+        "fact_summary": fact_summary,
+    }
+
+    # 9. Changes & Refresh Delta [CLM-CHG-01]
+    changes = profile.get("changes") or []
+    if changes:
+        chg_desc = f"Observed {len(changes)} state change(s) since previous snapshot: {', '.join(str(c) for c in changes[:2])}."
+    else:
+        chg_desc = "Initial baseline snapshot; zero historical state changes recorded."
+
+    claims["CLM-CHG-01"] = {
+        "claim_id": "CLM-CHG-01",
+        "family": "refresh_changes",
+        "title": "State Changes & Refresh Delta",
+        "status": "available",
+        "source_url": f"local://runs/{profile.get('run_id', 'baseline')}",
+        "retrieved_at": profile.get("created_at") or "",
+        "content_sha256": __import__("hashlib").sha256(chg_desc.encode("utf-8")).hexdigest(),
+        "fact_summary": chg_desc,
+    }
+
+    return claims
+
+
+def synthesize_company_profile(
+    profile: dict[str, Any],
+    previous_profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Generate structured executive synthesis with sentence-level claim citations."""
+    claims = build_claims_index(profile)
+    legal_name = profile.get("name", "Unknown Entity")
+    org_nr = profile.get("organisation_number", "")
+
+    # Section 1: What It Does
+    id_claim = claims["CLM-ID-01"]
+    web_claim = claims["CLM-WEB-01"]
+    if id_claim["status"] == "available":
+        what_text = f"{id_claim['fact_summary'].rstrip('.')} [CLM-ID-01]."
+        if web_claim["status"] == "available":
+            what_text += f" Commercial web operations and public profile are documented at {web_claim['fact_summary'].rstrip('.')} [CLM-WEB-01]."
+    else:
+        what_text = f"Official registration details for {legal_name} ({org_nr}) are currently unverified in public registers [CLM-ID-01]."
+
+    # Section 2: Latest Numbers
+    fin_claim = claims["CLM-FIN-01"]
+    if fin_claim["status"] == "available":
+        numbers_text = f"According to statutory accounting filings, {fin_claim['fact_summary'].rstrip('.')} [CLM-FIN-01]."
+    else:
+        numbers_text = f"Statutory annual financial figures are not publicly filed or currently unavailable for this entity [CLM-FIN-01]."
+
+    # Section 3: Leadership & Governance
+    rol_claim = claims["CLM-ROL-01"]
+    if rol_claim["status"] == "available":
+        lead_text = f"Corporate governance is established with {rol_claim['fact_summary'].rstrip('.')} [CLM-ROL-01]."
+    else:
+        lead_text = f"Executive management and board composition are not currently recorded in the registry [CLM-ROL-01]."
+
+    # Section 4: Hiring & Workforce
+    job_claim = claims["CLM-JOB-01"]
+    if job_claim["status"] == "available":
+        hiring_text = f"Regarding staffing and recruitment, {job_claim['fact_summary'].rstrip('.')} [CLM-JOB-01]."
+    else:
+        hiring_text = f"No active hiring postings or workforce announcements were observed on verified channels [CLM-JOB-01]."
+
+    # Section 5: Changes Since Last Run
+    chg_claim = claims["CLM-CHG-01"]
+    changes_text = f"{chg_claim['fact_summary'].rstrip('.')} [CLM-CHG-01]."
+
+    # Section 6: Unknowns & Honest Absences
+    unknowns_list: list[str] = []
+    if web_claim["status"] != "available":
+        unknowns_list.append("Website: unverified or absent registered domain (status: not_found)")
+    if fin_claim["status"] != "available":
+        unknowns_list.append("Financials: annual statutory accounts not published (status: not_available)")
+    if rol_claim["status"] != "available":
+        unknowns_list.append("Leadership: board structure not available in registry (status: not_found)")
+    if job_claim["status"] != "available":
+        unknowns_list.append("Hiring: active recruitment postings not detected (status: not_found)")
+    if claims["CLM-NWS-01"]["status"] != "available":
+        unknowns_list.append("News: recent press releases or articles not observed (status: not_found)")
+    if claims["CLM-REV-01"]["status"] != "available":
+        unknowns_list.append("Reviews: public ratings or customer reviews not observed (status: not_found)")
+
+    if unknowns_list:
+        unknowns_text = f"Unobserved parameters: {'; '.join(unknowns_list)}."
+    else:
+        unknowns_text = "All primary field families possess verified evidence."
+
+    summary_sentences = [
+        what_text,
+        numbers_text,
+        lead_text,
+        hiring_text,
+        changes_text,
+        unknowns_text,
+    ]
+    summary_text = " ".join(summary_sentences)
+
+    # Citation validation check
+    cited_ids = set(re.findall(r"\[(CLM-[A-Z0-9]+-[0-9]+)\]", summary_text))
+    valid_citations = cited_ids.issubset(claims.keys())
+
+    return {
+        "summary_text": summary_text,
+        "sections": {
+            "what_it_does": {
+                "text": what_text,
+                "citations": ["CLM-ID-01"] + (["CLM-WEB-01"] if web_claim["status"] == "available" else []),
+            },
+            "latest_numbers": {
+                "text": numbers_text,
+                "citations": ["CLM-FIN-01"],
+            },
+            "leadership": {
+                "text": lead_text,
+                "citations": ["CLM-ROL-01"],
+            },
+            "hiring": {
+                "text": hiring_text,
+                "citations": ["CLM-JOB-01"],
+            },
+            "changes": {
+                "text": changes_text,
+                "citations": ["CLM-CHG-01"],
+            },
+            "unknowns": {
+                "text": unknowns_text,
+                "items": unknowns_list,
+            },
+        },
+        "claims": claims,
+        "valid_citations": valid_citations,
+        "cited_ids": sorted(cited_ids),
+    }

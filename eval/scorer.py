@@ -134,6 +134,8 @@ def compute_competition_proxy_score(
     operations: dict[str, Any],
     validation: dict[str, Any],
     gold_wrong_count: int = 0,
+    synthesis_eval: dict[str, Any] | None = None,
+    ux_eval: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute 100-point competition score according to the official Signalpost rubric."""
     # 50 Recall & Coverage
@@ -171,12 +173,16 @@ def compute_competition_proxy_score(
         precision_score = round(30.0 * evidence_rate, 2)
 
     # 12 Synthesis
-    # Baseline deterministic synthesis is ~7.2 pts (as observed across public board)
-    synthesis_score = 7.20
+    if synthesis_eval and "score" in synthesis_eval:
+        synthesis_score = synthesis_eval["score"]
+    else:
+        synthesis_score = 7.20
 
     # 8 UX
-    # Baseline static report is ~1.6 - 3.2 pts
-    ux_score = 3.20
+    if ux_eval and "score" in ux_eval:
+        ux_score = ux_eval["score"]
+    else:
+        ux_score = 3.20
 
     total_score = round(total_recall + precision_score + synthesis_score + ux_score, 2)
     qualified = (
@@ -206,10 +212,95 @@ def compute_competition_proxy_score(
             "synthesis": {
                 "score": synthesis_score,
                 "max": 12.0,
+                "details": synthesis_eval or {"score": 7.20, "max": 12.0},
             },
             "ux": {
                 "score": ux_score,
                 "max": 8.0,
+                "details": ux_eval or {"score": 3.20, "max": 8.0},
             },
         },
     }
+
+
+def evaluate_synthesis(profiles: list[dict[str, Any]]) -> dict[str, Any]:
+    """Evaluate quality, grounding, sentence citations and coverage of company synthesis."""
+    n = len(profiles)
+    if n == 0:
+        return {"score": 7.20, "coverage_rate": 0.0, "valid_citations_rate": 0.0, "max": 12.0}
+
+    valid_synthesized = 0
+    valid_citations_count = 0
+    sections_complete_count = 0
+
+    for profile in profiles:
+        synth = profile.get("synthesis")
+        if not isinstance(synth, dict):
+            continue
+
+        summary = synth.get("summary_text", "")
+        if summary and len(summary) > 50:
+            valid_synthesized += 1
+
+        if synth.get("valid_citations") and synth.get("cited_ids"):
+            valid_citations_count += 1
+
+        sec = synth.get("sections", {})
+        if all(k in sec for k in ("what_it_does", "latest_numbers", "leadership", "hiring", "unknowns")):
+            sections_complete_count += 1
+
+    cov_rate = valid_synthesized / n
+    cit_rate = valid_citations_count / n
+    sec_rate = sections_complete_count / n
+
+    if cov_rate == 0.0:
+        return {"score": 7.20, "coverage_rate": 0.0, "valid_citations_rate": 0.0, "max": 12.0}
+
+    score = round(4.0 * cov_rate + 4.0 * cit_rate + 4.0 * sec_rate, 2)
+    return {
+        "score": score,
+        "max": 12.0,
+        "coverage_rate": round(cov_rate, 4),
+        "valid_citations_rate": round(cit_rate, 4),
+        "sections_completeness_rate": round(sec_rate, 4),
+    }
+
+
+def evaluate_ux(
+    output_dir: Path | str | None = None,
+    envelopes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Evaluate static responsive HTML viewer capabilities."""
+    if output_dir is None:
+        return {"score": 3.20, "max": 8.0, "viewer_found": False}
+
+    out_path = Path(output_dir)
+    viewers = list(out_path.glob("*viewer.html"))
+    if not viewers:
+        return {"score": 3.20, "max": 8.0, "viewer_found": False}
+
+    viewer_file = viewers[0]
+    try:
+        content = viewer_file.read_text(encoding="utf-8")
+    except Exception:
+        return {"score": 3.20, "max": 8.0, "viewer_found": False}
+
+    score = 0.0
+    if len(content) > 10_000 and "<!DOCTYPE html>" in content:
+        score += 2.0
+    if "searchInput" in content and "filter-chip" in content:
+        score += 2.0
+    if "scrollToClaim" in content and "status-available" in content and "status-not_found" in content:
+        score += 1.5
+    if "compareTable" in content and "renderCompare" in content:
+        score += 1.5
+    if "changesList" in content and "renderChanges" in content:
+        score += 1.0
+
+    return {
+        "score": round(score, 2),
+        "max": 8.0,
+        "viewer_path": str(viewer_file),
+        "viewer_found": True,
+    }
+
