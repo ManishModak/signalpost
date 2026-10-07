@@ -6,21 +6,21 @@ Signalpost takes a 9-digit organisation number and builds a sourced company prof
 
 ---
 
-## Measured results (Oct 6, 2026, live network)
+## Measured results (Oct 6–7, 2026, live network)
 
 These are local measurements. The official recall score compares against the pooled findings of every entrant and Builderr's own crawlers, which we can't see, so **we don't claim an official score**.
 
 - **Builderr's own sample as a partial answer key:** 43 of Builderr's 100 published showcase profiles are in `eval/universe-1000.jsonl`.
-  - Company websites: we find **30 of the 42** Builderr found, with **0** different or extra domains.
+  - Company websites: we find **31 of the 42** Builderr found, with **0** different or extra domains.
   - Site-linked social profiles: we find **23 of 36**. Most misses are LinkedIn pages Builderr marks "experimental".
-- **Development split (100 companies):**
-  - Verified websites: 9.
+- **Development split (100 companies, `submission/smoke-100/`):**
+  - Verified websites: 8. Supermercado's is lost: its organisation number sits only on a deep legal page we no longer crawl.
   - Companies with owned social profiles: 3.
   - Annual accounts and roles: 100 each.
   - Registered employee counts: 10.
   - Jobs, news and reviews: 0.
   - Most dev companies are small holding or property companies with no web presence.
-- **Runtime:** 462 s for 100 companies with 8 workers (p50 1.1 s, p95 5.3 s per request). No paid APIs, so third-party cost is $0.00.
+- **Runtime:** 598 s and 1,663 outbound requests for the 100 dev companies with 8 workers (p50 2.0 s, p95 8.3 s per request). No paid APIs, so third-party cost is $0.00.
 - **Request budget (Oct 7, 1,000 companies as ten 100-company shards, three at a time):** 1,550–1,857 outbound requests and 401–507 s per shard, against Builderr's limit of 2,000 requests and 45 min. Counts include retries and redirects. No registry rate-limit responses.
 - **Envelopes:** exactly one terminal envelope per input company, including on deadline.
 

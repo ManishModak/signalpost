@@ -1,5 +1,5 @@
 {
-  "run_id": "eval-dev-1791046270",
+  "run_id": "run-1791388426",
   "set": "dev",
   "expected_count": 100,
   "emitted_envelopes": 100,
@@ -19,12 +19,13 @@
     "invalid_contract_availabilities": []
   },
   "operations": {
-    "requests": 0,
-    "bytes": 0,
-    "p50_ms": 0.0,
-    "p95_ms": 0.0,
-    "total_runtime_s": 0.96,
-    "third_party_cost_usd": 0.0
+    "requests": 1663,
+    "request_budget": 1900,
+    "total_runtime_s": 597.75,
+    "p50_ms": 2034.0,
+    "p95_ms": 8296.0,
+    "third_party_cost_usd": 0.0,
+    "source": "signalpost.run on eval/dev.jsonl (Oct 7, commit f03402b); scored by eval.run --resume"
   },
   "coverage": {
     "total_companies": 100,
@@ -45,8 +46,8 @@
       "rate": 0.73
     },
     "verified_website": {
-      "covered": 9,
-      "rate": 0.09
+      "covered": 8,
+      "rate": 0.08
     },
     "owned_profiles": {
       "covered": 3,
@@ -57,66 +58,66 @@
       "rate": 0.0
     },
     "news_activity": {
-      "covered": 2,
-      "rate": 0.02
+      "covered": 0,
+      "rate": 0.0
     },
     "ratings_reviews": {
       "covered": 0,
       "rate": 0.0
     },
-    "claims_total": 230,
-    "claims_with_complete_evidence": 224,
-    "evidence_completeness_rate": 0.9739
+    "claims_total": 221,
+    "claims_with_complete_evidence": 221,
+    "evidence_completeness_rate": 1.0
   },
   "synthesis": {
-    "score": 12.0,
+    "score": 11.25,
     "max": 12.0,
     "coverage_rate": 1.0,
     "valid_citations_rate": 1.0,
     "sections_completeness_rate": 1.0,
-    "grounded_numbers_rate": 1.0
+    "grounded_numbers_rate": 0.75
   },
   "ux": {
     "score": 8.0,
     "max": 8.0,
-    "viewer_path": "submission/smoke-100/dev-viewer.html",
+    "viewer_path": "out/smoke-v9/eval/dev-viewer.html",
     "viewer_found": true
   },
   "wrong_company_count": 0,
   "proxy_score": {
-    "total_score": 46.13,
-    "measured_recall": 15.42,
-    "audited_precision": 20.31,
+    "total_score": 46.45,
+    "measured_recall": 15.2,
+    "audited_precision": 20.85,
     "baseline_synthesis": 7.2,
     "baseline_ux": 3.2,
     "qualified": false,
     "qualification_bar": 65.0,
     "breakdown": {
       "recall_and_coverage": {
-        "score": 15.42,
+        "score": 15.2,
         "max": 50.0,
         "foundation": 14.19,
-        "external_recall": 1.23
+        "external_recall": 1.01
       },
       "precision_and_evidence": {
-        "score": 20.31,
+        "score": 20.85,
         "max": 30.0,
         "audited_claims": 82,
         "supported_claims": 57,
         "audited_precision_rate": 0.6951,
-        "evidence_completeness_rate": 0.9739,
+        "evidence_completeness_rate": 1.0,
         "wrong_company_count": 0
       },
       "synthesis": {
         "score": 7.2,
         "max": 12.0,
         "details": {
-          "score": 12.0,
+          "score": 11.25,
           "max": 12.0,
           "coverage_rate": 1.0,
           "valid_citations_rate": 1.0,
           "sections_completeness_rate": 1.0,
-          "grounded_numbers_rate": 1.0
+          "grounded_numbers_rate": 0.75
         }
       },
       "ux": {
@@ -125,7 +126,7 @@
         "details": {
           "score": 8.0,
           "max": 8.0,
-          "viewer_path": "submission/smoke-100/dev-viewer.html",
+          "viewer_path": "out/smoke-v9/eval/dev-viewer.html",
           "viewer_found": true
         }
       }
