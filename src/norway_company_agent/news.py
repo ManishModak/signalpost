@@ -8,6 +8,7 @@ External scraping of unapproved news aggregators is omitted for policy complianc
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -17,6 +18,22 @@ NEWS_PATH_PATTERN = re.compile(
     r"/(?:news|press|aktuelt|nyheter|artikler|blog|blogg|pressemeldinger|presse|aktuelle|siste-nytt)(?:/|$)",
     re.I,
 )
+# Standing site pages that CMS plugins still mark up as dated Articles.
+NAVIGATION_TITLES = {
+    "hjem", "forside", "home", "kontakt", "kontakt oss", "contact", "contact us", "om oss", "om", "about",
+    "about us", "tjenester", "services", "produkter", "products", "referanser", "references", "prosjekter",
+    "projects", "priser", "prices", "personvern", "privacy", "ansatte", "team", "karriere", "jobb",
+}
+
+
+TITLE_SEPARATOR = re.compile(r"\s+[-|–—]\s+")
+YEAR_PATTERN = re.compile(r"\b(20\d{2})\b")
+
+
+def _is_navigation_title(title: str) -> bool:
+    """True for standing pages such as "Personvern - Brand" or "Om oss | Brand"."""
+    head = TITLE_SEPARATOR.split(title.strip(), maxsplit=1)[0]
+    return head.casefold().strip() in NAVIGATION_TITLES
 
 
 def _extract_structured_articles(json_ld_list: list[Any]) -> list[dict[str, Any]]:
@@ -84,7 +101,16 @@ def fetch_company_news(
     for page in pages:
         all_json_ld.extend(page.get("json_ld") or [])
 
-    structured_articles = _extract_structured_articles(all_json_ld)
+    # SEO plugins tag ordinary pages as Article; keep items published in the last two years
+    # that are not the site's own title or a standing navigation page.
+    site_title = str(web_val.get("title") or "").strip().casefold()
+    recent_cutoff = (datetime.now(timezone.utc) - timedelta(days=730)).date().isoformat()
+    structured_articles = [
+        article for article in _extract_structured_articles(all_json_ld)
+        if str(article.get("date_published") or "")[:10] >= recent_cutoff
+        and article["headline"].casefold() != site_title
+        and not _is_navigation_title(article["headline"])
+    ]
     if structured_articles:
         first_page = pages[0] if pages else {}
         digest = first_page.get("content_sha256") or website_record.get("content_sha256") or ("0" * 64)
@@ -106,9 +132,20 @@ def fetch_company_news(
         ), metrics
 
     # Check 2: Bounded news / press / blog / aktuelt pages
+    # Index pages (/aktuelt, /nyheter) are not news; keep only article paths below them.
+    # Undated pages are kept unless the title or opening text names a year older than two years.
+    oldest_year = datetime.now(timezone.utc).year - 2
     news_pages = [
         page for page in pages
-        if NEWS_PATH_PATTERN.search(urlparse(str(page.get("url") or "")).path)
+        if (match := NEWS_PATH_PATTERN.search(urlparse(str(page.get("url") or "")).path))
+        and urlparse(str(page.get("url") or "")).path[match.end():].strip("/")
+        and not _is_navigation_title(str(page.get("title") or ""))
+        and not any(
+            int(year) < oldest_year
+            for year in YEAR_PATTERN.findall(
+                f"{page.get('title') or ''} {str(page.get('main_text_excerpt') or '')[:200]}"
+            )
+        )
     ]
 
     if news_pages:

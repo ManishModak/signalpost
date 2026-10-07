@@ -130,6 +130,9 @@ main {
 .tab-content.active {
   display: flex;
 }
+.tab-content:not(.active) {
+  display: none !important;
+}
 
 /* BROWSE VIEW */
 #view-browse {
@@ -484,7 +487,10 @@ main {
 }
 
 /* MOBILE RESPONSIVENESS */
+html, body { max-width: 100%; overflow-x: hidden; }
 @media (max-width: 768px) {
+  main { flex-direction: column; overflow: visible; }
+  .tab-content.active { flex-direction: column; }
   header { flex-direction: column; align-items: stretch; }
   .header-stats { justify-content: space-between; }
   #view-browse { flex-direction: column; height: auto; }
@@ -501,7 +507,6 @@ main {
 <header>
   <div class="header-title">
     <h1>Signalpost</h1>
-    <span class="badge-tag">M4 Live Viewer</span>
   </div>
   <div class="header-stats">
     <div class="header-stat-item">
@@ -509,16 +514,12 @@ main {
       <span class="header-stat-val" id="stat-total">100</span>
     </div>
     <div class="header-stat-item">
-      <span>Evidence:</span>
-      <span class="header-stat-val" id="stat-evidence">100.0%</span>
+      <span>Verified websites:</span>
+      <span class="header-stat-val" id="stat-web">0</span>
     </div>
     <div class="header-stat-item">
-      <span>Wrong Orgs:</span>
-      <span class="header-stat-val" id="stat-wrong" style="color:var(--success)">0</span>
-    </div>
-    <div class="header-stat-item">
-      <span>Status:</span>
-      <span class="header-stat-val" style="color:var(--success)">QUALIFIED</span>
+      <span>With accounts:</span>
+      <span class="header-stat-val" id="stat-fin">0</span>
     </div>
   </div>
   <nav class="nav-tabs">
@@ -661,10 +662,9 @@ function renderCompanyDetails() {
   const container = document.getElementById('companyContent');
 
   // Format synthesized narrative with interactive clickable pill spans
-  let narrative = synth.summary_text || 'No synthesis narrative generated.';
-  narrative = narrative.replace(/\\[(CLM-[A-Z0-9]+-[0-9]+)\\]/g, (match, p1) => {
-    return `<span class="claim-pill" onclick="scrollToClaim('${p1}')">[${p1}]</span>`;
-  });
+  // Escape section text, then turn [CLM-..] citations into pills that jump to the evidence card.
+  const cite = text => escapeHtml(text || '').replace(/\\[(CLM-[A-Z0-9]+-[0-9]+)\\]/g, (match, p1) =>
+    `<span class="claim-pill" onclick="scrollToClaim('${p1}')">${p1.replace('CLM-', '')}</span>`);
 
   let claimsHtml = '';
   Object.values(claims).forEach(claim => {
@@ -701,45 +701,25 @@ function renderCompanyDetails() {
           <span>${escapeHtml(prof.evidence?.registry_live?.value?.business_address?.kommune || prof.evidence?.registry_live?.value?.business_address?.poststed || prof.evidence?.registry_live?.value?.business_address?.municipality || 'Norway')}</span>
         </div>
       </div>
-      <div>
-        <span class="status-pill status-available">Audited Profile</span>
-      </div>
     </div>
 
     <div class="synthesis-card">
       <div class="synthesis-header">
         <div class="synthesis-title">
-          <span>Executive Intelligence Synthesis</span>
+          <span>Summary</span>
         </div>
-        <span class="badge-tag">100% Citing Accepted Claims</span>
       </div>
-      <div class="synthesis-body">${narrative}</div>
       <div class="synthesis-sections">
-        <div class="synthesis-sec-item">
-          <div class="synthesis-sec-label">What It Does</div>
-          <div>${escapeHtml(sec.what_it_does?.text || 'N/A')}</div>
-        </div>
-        <div class="synthesis-sec-item">
-          <div class="synthesis-sec-label">Latest Financials</div>
-          <div>${escapeHtml(sec.latest_numbers?.text || 'N/A')}</div>
-        </div>
-        <div class="synthesis-sec-item">
-          <div class="synthesis-sec-label">Corporate Governance</div>
-          <div>${escapeHtml(sec.leadership?.text || 'N/A')}</div>
-        </div>
-        <div class="synthesis-sec-item">
-          <div class="synthesis-sec-label">Workforce & Hiring</div>
-          <div>${escapeHtml(sec.hiring?.text || 'N/A')}</div>
-        </div>
-        <div class="synthesis-sec-item">
-          <div class="synthesis-sec-label">Unknowns & Absences</div>
-          <div>${escapeHtml(sec.unknowns?.text || 'N/A')}</div>
-        </div>
+        ${[['What it does', sec.what_it_does], ['Latest numbers', sec.latest_numbers], ['Leadership', sec.leadership],
+           ['Hiring', sec.hiring], ['What changed', sec.changes], ['Unknowns', sec.unknowns]]
+          .filter(([, item]) => item && item.text)
+          .map(([label, item]) => `<div class="synthesis-sec-item"><div class="synthesis-sec-label">${label}</div><div>${cite(item.text)}</div></div>`)
+          .join('')}
       </div>
     </div>
 
     <div>
-      <h3 style="font-size: 1.05rem; font-weight: 700; margin-bottom: 12px;">Evidence & Provenance Registry</h3>
+      <h3 style="font-size: 1.05rem; font-weight: 700; margin-bottom: 12px;">Evidence (source, retrieval time, content hash)</h3>
       <div class="claims-grid">${claimsHtml}</div>
     </div>
   `;
@@ -858,6 +838,9 @@ function escapeHtml(str) {
 
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('stat-total').textContent = DATA.length;
+  const claimed = field => DATA.filter(c => (c.claims || []).some(x => x.field === field && x.availability === 'available')).length;
+  document.getElementById('stat-web').textContent = claimed('official_website');
+  document.getElementById('stat-fin').textContent = claimed('financials');
   handleSearch();
   if (selectedOrg) renderCompanyDetails();
 });

@@ -147,11 +147,11 @@ def test_claims_index_generation() -> None:
             assert claim["retrieved_at"] != ""
             assert len(claim["content_sha256"]) > 0
 
-    assert "SOGNDAL" in claims["CLM-ID-01"]["fact_summary"]
+    assert "Sogndal" in claims["CLM-ID-01"]["fact_summary"]
     assert "Arkitektvirksomhet" in claims["CLM-ID-01"]["fact_summary"]
     assert "71.112" in claims["CLM-ID-01"]["fact_summary"]
-    assert "4,500,000" in claims["CLM-FIN-01"]["fact_summary"]
-    assert "620,000" in claims["CLM-FIN-01"]["fact_summary"]
+    assert "4.50 MNOK" in claims["CLM-FIN-01"]["fact_summary"]
+    assert "620k NOK" in claims["CLM-FIN-01"]["fact_summary"]
     assert "2024" in claims["CLM-FIN-01"]["fact_summary"]
     assert "Jon Vikøren" in claims["CLM-ROL-01"]["fact_summary"]
 
@@ -170,7 +170,7 @@ def test_synthesis_sentence_citations() -> None:
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", synth["summary_text"]) if s.strip()]
     for s in sentences:
         citations = re.findall(r"\[(CLM-[A-Z0-9]+-[0-9]+)\]", s)
-        assert citations or "Unobserved parameters" in s or "All primary field families" in s, f"Sentence missing citation: {s}"
+        assert citations or "Unknown:" in s or "All primary field families" in s, f"Sentence missing citation: {s}"
 
     # Verify structured sections
     sec = synth["sections"]
@@ -190,14 +190,14 @@ def test_synthesis_honest_unknowns() -> None:
     assert synth["valid_citations"] is True
     sec = synth["sections"]
     unknown_items = sec["unknowns"]["items"]
-    assert any("Website: unverified" in item for item in unknown_items)
-    assert any("Financials: annual statutory accounts" in item for item in unknown_items)
-    assert any("Hiring: active recruitment" in item for item in unknown_items)
-    assert any("Reviews: public ratings" in item for item in unknown_items)
+    assert any("no website" in item for item in unknown_items)
+    assert any("no annual accounts" in item for item in unknown_items)
+    assert any("no open job postings" in item for item in unknown_items)
+    assert any("no public customer reviews" in item for item in unknown_items)
 
     # Narrative explicitly acknowledges missing states
     assert "not publicly filed or currently unavailable" in synth["summary_text"]
-    assert "No active hiring postings" in synth["summary_text"]
+    assert "No open job postings" in synth["summary_text"]
 
 
 def test_html_viewer_generation() -> None:

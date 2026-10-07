@@ -75,6 +75,12 @@ def normalize_financials(body: Any) -> dict[str, Any]:
     records = body if isinstance(body, list) else []
     if not records:
         return {"records": []}
+    # BRREG returns periods oldest-first; records[0] must be the latest period.
+    records = sorted(
+        (item for item in records if isinstance(item, dict)),
+        key=lambda item: str(_get(item, "regnskapsperiode", "tilDato") or ""),
+        reverse=True,
+    )
     normalized = []
     for item in records[:3]:
         normalized.append({
@@ -169,6 +175,12 @@ def normalize_entity(body: Any) -> dict[str, Any]:
         "business_address": body.get("forretningsadresse"),
         "postal_address": body.get("postadresse"),
         "latest_submitted_accounts": body.get("sisteInnsendteAarsregnskap"),
+        "founded": body.get("stiftelsesdato"),
+        "registration_date": body.get("registreringsdatoEnhetsregisteret"),
+        "activity": " ".join(str(line).strip() for line in body.get("aktivitet") or [] if line) or None,
+        "in_group": body.get("erIKonsern"),
+        "parent_organisation_number": body.get("overordnetEnhet"),
+        "vat_registered": body.get("registrertIMvaregisteret"),
     }
 
 

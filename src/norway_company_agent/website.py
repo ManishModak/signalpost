@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import ipaddress
 import re
@@ -18,6 +19,7 @@ import tldextract
 import trafilatura
 
 from .evidence import evidence
+from .http import REQUEST_COUNTER
 
 USER_AGENT = "builderr-signalpost-poc/0.1 (+https://builderr.ai)"
 SOCIAL_HOSTS = {
@@ -39,6 +41,11 @@ PRIORITY_TERMS = (
     "omtale", "omtaler", "anmeldelser", "referanser", "reviews",
 )
 
+
+# Leadership pages name the managers the identity gate matches against the registry roles.
+LEADER_PATH_TERMS = ("team", "ledelse", "management", "people", "ansatte")
+# Top-level "Om <company>" about pages, e.g. /om-datafunn/ (not deeper pages under it).
+ABOUT_PATH_PATTERN = re.compile(r"(?i)^/om-[a-z0-9][^/]*/?$")
 
 
 def assert_public_url(url: str) -> None:
@@ -64,7 +71,7 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-SAFE_OPENER = urllib.request.build_opener(SafeRedirectHandler())
+SAFE_OPENER = urllib.request.build_opener(SafeRedirectHandler(), REQUEST_COUNTER)
 
 
 def normalize_homepage(value: str | None) -> str | None:
@@ -85,22 +92,31 @@ def _registered_domain(url: str) -> str:
     return ext.top_domain_under_public_suffix
 
 
+# One robots.txt fetch per origin per process; None means "unavailable, allow". Saves one
+# outbound request per crawled page against the per-shard request budget.
+_ROBOTS_CACHE: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+
+
 def _robots_allowed(url: str, timeout: float) -> bool:
     assert_public_url(url)
     parsed = urllib.parse.urlparse(url)
-    robots_url = urllib.parse.urlunparse((parsed.scheme, parsed.netloc, "/robots.txt", "", "", ""))
-    parser = urllib.robotparser.RobotFileParser()
-    parser.set_url(robots_url)
-    try:
-        request = urllib.request.Request(robots_url, headers={"User-Agent": USER_AGENT})
-        with SAFE_OPENER.open(request, timeout=min(2.5, timeout)) as response:
-            parser.parse(response.read().decode("utf-8", errors="replace").splitlines())
-        return parser.can_fetch(USER_AGENT, url)
-    except Exception:
-        # An unavailable robots file is not permission to ignore explicit site terms; callers retain
-        # the URL and can route uncertain domains to review. For this bounded homepage POC, allow one
-        # ordinary GET when robots.txt is absent rather than crawl deeper.
-        return True
+    origin = f"{parsed.scheme}://{parsed.netloc}".lower()
+    if origin not in _ROBOTS_CACHE:
+        robots_url = origin + "/robots.txt"
+        parser: urllib.robotparser.RobotFileParser | None = urllib.robotparser.RobotFileParser()
+        parser.set_url(robots_url)
+        try:
+            request = urllib.request.Request(robots_url, headers={"User-Agent": USER_AGENT})
+            with SAFE_OPENER.open(request, timeout=min(2.5, timeout)) as response:
+                parser.parse(response.read().decode("utf-8", errors="replace").splitlines())
+        except Exception:
+            # An unavailable robots file is not permission to ignore explicit site terms; callers retain
+            # the URL and can route uncertain domains to review. For this bounded homepage POC, allow one
+            # ordinary GET when robots.txt is absent rather than crawl deeper.
+            parser = None
+        _ROBOTS_CACHE[origin] = parser
+    cached = _ROBOTS_CACHE[origin]
+    return True if cached is None else cached.can_fetch(USER_AGENT, url)
 
 
 
@@ -109,6 +125,8 @@ def _social_links(base_url: str, soup: BeautifulSoup) -> list[dict[str, str]]:
     candidates = [str(node.get("href") or "") for node in soup.select("a[href]")]
     candidates.extend(str(node.get("data-href") or "") for node in soup.select("[data-href]"))
     candidates.extend(str(node.get("src") or "") for node in soup.select("iframe[src]"))
+    # SEO plugins declare the company's own Facebook page here instead of in a visible link.
+    candidates.extend(str(node.get("content") or "") for node in soup.select('meta[property="article:publisher"]'))
     for candidate in candidates:
         url = urllib.parse.urljoin(base_url, candidate)
         parsed_candidate = urllib.parse.urlparse(url)
@@ -194,6 +212,7 @@ def normalize_social_url(url: str) -> dict[str, str] | None:
 def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 8) -> list[str]:
     base = urllib.parse.urlparse(base_url)
     candidates: dict[str, int] = {}
+    urls: dict[str, str] = {}  # slash-insensitive key -> first-seen URL, so /about and /about/ count once
     for anchor in soup.select("a[href], area[href]"):
         href = str(anchor.get("href") or "").strip()
         if not href or href.startswith(("mailto:", "tel:", "javascript:")):
@@ -203,15 +222,29 @@ def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 8) -> list[
         if parsed.scheme not in {"http", "https"} or parsed.netloc.lower() != base.netloc.lower():
             continue
         anchor_text = anchor.get_text(" ", strip=True) or str(anchor.get("alt") or "") or str(anchor.get("title") or "")
-        haystack = (parsed.path + " " + anchor_text).casefold()
+        # Link text counts only as a short menu label; "Learn more about <product>" is not an about page.
+        label = anchor_text if len(anchor_text.split()) <= 4 else ""
+        haystack = (parsed.path + " " + label).casefold()
         rank = next((index for index, term in enumerate(PRIORITY_TERMS) if term in haystack), None)
+        if rank is None and (ABOUT_PATH_PATTERN.match(parsed.path) or (label.casefold().startswith("om ") and parsed.path.count("/") <= 2)):
+            rank = 0
         if rank is None:
             continue
         clean = urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path or "/", "", "", ""))
-        if clean.rstrip("/") == base_url.rstrip("/"):
+        key = clean.rstrip("/")
+        if key == base_url.rstrip("/"):
             continue
-        candidates[clean] = min(rank, candidates.get(clean, rank))
-    return [url for url, _ in sorted(candidates.items(), key=lambda item: (item[1], item[0]))[:limit]]
+        urls.setdefault(key, clean)
+        candidates[key] = min(rank, candidates.get(key, rank))
+    # One link per priority term (plus one leadership page) first, shallowest path winning, so
+    # sub-pages of one section cannot crowd out contact, privacy or team pages; the rest follow.
+    ordered = [key for key, _ in sorted(candidates.items(), key=lambda item: (item[1], item[0].count("/"), item[0]))]
+    first: dict[int | str, str] = {}
+    for key in ordered:
+        path = urllib.parse.urlparse(key).path.casefold()
+        first.setdefault("leader" if any(term in path for term in LEADER_PATH_TERMS) else candidates[key], key)
+    head = list(first.values())
+    return [urls[key] for key in (head + [key for key in ordered if key not in head])[:limit]]
 
 
 
@@ -329,14 +362,43 @@ def _generate_url_fallbacks(url: str) -> list[str]:
     return res
 
 
+def crawl_pages(value: dict[str, Any], links: list[str], *, timeout: float, max_bytes: int) -> dict[str, Any]:
+    """Fetch same-domain subpages into a website value, appending pages, social links and errors."""
+    metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
+    for page_url in links:
+        page, page_social, page_requests, page_bytes, page_elapsed, page_error = _fetch_secondary_page(
+            page_url,
+            homepage_domain=value["registered_domain"],
+            timeout=timeout,
+            max_bytes=min(max_bytes, 1_000_000),
+        )
+        metrics["requests"] += page_requests
+        metrics["bytes"] += page_bytes
+        if page_elapsed:
+            metrics["latencies_ms"].append(page_elapsed)
+        if page:
+            value["pages"].append(page)
+            value["social_links"].extend(page_social)
+        elif page_error:
+            value["crawl_errors"].append({"url": page_url, "error": page_error})
+    value["social_links"] = list({(item["platform"], item["url"]): item for item in value["social_links"]}.values())
+    return metrics
+
+
 def fetch_website(
     url: str | None,
     *,
     timeout: float = 15.0,
     max_bytes: int = 2_000_000,
     source_type: str = "registry_declared_website",
+    max_pages: int = 8,
     _is_fallback: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fetch a homepage and up to `max_pages` ranked subpages (about/contact/privacy first).
+
+    Links beyond `max_pages` are kept in value["_uncrawled_links"] so the caller can crawl
+    them with `crawl_pages` once the site has passed the identity gate.
+    """
     supplied_url = str(url or "").strip()
     supplied_scheme = bool(re.match(r"^https?://", supplied_url, re.I))
     normalized = normalize_homepage(url)
@@ -402,40 +464,22 @@ def fetch_website(
             "extraction_state": _extraction_state(text, soup),
         }
         pages = [{"url": final_url, "title": title[:500], "main_text_excerpt": text[:5000], "identity_text_excerpt": identity_text, "json_ld": json_ld_items, "content_sha256": value["content_sha256"]}]
-        social = value["social_links"]
-        crawl_errors = []
-        requests = 2
-        bytes_received = len(raw)
-        page_latencies = [elapsed]
-        homepage_domain = value["registered_domain"]
         priority_links = _priority_links(final_url, soup)
         # S4 / D1: check common subpages directly if not already in priority links
         base_clean = final_url.rstrip("/")
         for fallback_sub in ("/kontakt", "/om-oss", "/personvern", "/om", "/about", "/contact", "/kontakt-oss"):
             sub_url = base_clean + fallback_sub
-            if sub_url not in priority_links and len(priority_links) < 8:
+            if sub_url not in {link.rstrip("/") for link in priority_links} and len(priority_links) < 8:
                 priority_links.append(sub_url)
 
-        for page_url in priority_links:
-            page, page_social, page_requests, page_bytes, page_elapsed, page_error = _fetch_secondary_page(
-                page_url,
-                homepage_domain=homepage_domain,
-                timeout=timeout,
-                max_bytes=min(max_bytes, 1_000_000),
-            )
-            requests += page_requests
-            bytes_received += page_bytes
-            if page_elapsed:
-                page_latencies.append(page_elapsed)
-            if page:
-                pages.append(page)
-                social.extend(page_social)
-            elif page_error:
-                crawl_errors.append({"url": page_url, "error": page_error})
         value["pages"] = pages
-        value["social_links"] = list({(item["platform"], item["url"]): item for item in social}.values())
-        value["crawl_errors"] = crawl_errors
-        return evidence("website", "available", source_type, final_url, value=value, note="Company-controlled claim layer; not an official registry fact", content_sha256=value["content_sha256"]), {"requests": requests, "bytes": bytes_received, "latencies_ms": page_latencies}
+        value["crawl_errors"] = []
+        value["_uncrawled_links"] = priority_links[max_pages:]
+        page_metrics = crawl_pages(value, priority_links[:max_pages], timeout=timeout, max_bytes=max_bytes)
+        page_metrics["requests"] += 2  # robots.txt + homepage
+        page_metrics["bytes"] += len(raw)
+        page_metrics["latencies_ms"].insert(0, elapsed)
+        return evidence("website", "available", source_type, final_url, value=value, note="Company-controlled claim layer; not an official registry fact", content_sha256=value["content_sha256"]), page_metrics
     except urllib.error.HTTPError as exc:
         elapsed = int((time.monotonic() - started) * 1000)
         status = "not_found" if exc.code in {404, 410} else "source_error"
@@ -449,6 +493,7 @@ def fetch_website(
                         timeout=timeout,
                         max_bytes=max_bytes,
                         source_type=source_type,
+                        max_pages=max_pages,
                         _is_fallback=True,
                     )
                     if record.get("status") == "available":
@@ -465,18 +510,41 @@ def fetch_website(
 
 
 
+# Subpages crawled before the identity gate; the rest are crawled only for candidates that pass.
+IDENTITY_PAGES = 3
+
+
+def _near_miss(record: dict[str, Any]) -> bool:
+    """True when a rejected candidate shows the full legal name plus one independent registry match.
+
+    One more match (often a leader on a team page) would publish it, so it earns the full crawl.
+    """
+    assessment = (record.get("value") or {}).get("identity_assessment") or {}
+    return (
+        assessment.get("status") in {"related_or_uncertain", "review"}
+        and set(assessment.get("legal_name_tokens") or []) <= set(assessment.get("matched_tokens") or [])
+        and int(assessment.get("independent_matches_count") or 0) >= 1
+    )
+
+
+def _add_metrics(total: dict[str, Any], metrics: dict[str, Any]) -> None:
+    total["requests"] += metrics["requests"]
+    total["bytes"] += metrics["bytes"]
+    total["latencies_ms"].extend(metrics["latencies_ms"])
+
+
 def fetch_company_website(
     profile: dict[str, Any],
     *,
     timeout: float = 4.5,
     max_bytes: int = 2_000_000,
-    max_candidates: int = 3,
+    max_candidates: int = 8,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
 
     """Discover and verify company website through prioritized candidate probing and reverse proof.
 
     Candidates are evaluated in priority order:
-    1. Registry declared website (strictly primary; never overridden by email or slug)
+    1. Registry declared website (tried first)
     2. Registry official email domain (filtered for free/aggregator hosts)
     3. Legal-name slug permutations (.no, .com)
 
@@ -496,13 +564,13 @@ def fetch_company_website(
             note="No valid candidate websites generated from registry or legal name",
         ), {"requests": 0, "bytes": 0, "latencies_ms": []}
 
-    # Strict B2 priority: if the registry has a declared homepage, it's the sole primary candidate.
-    # Never override or fall back to an email-domain or slug candidate if it fails.
-    if any(c.get("source") == "registry_website" for c in candidates):
-        candidates = [c for c in candidates if c.get("source") == "registry_website"]
+    # The registry homepage is tried first. If it fails the identity gate (often a property
+    # manager's or accountant's site), the e-mail domain and name guesses still get a turn;
+    # each must pass the same gate on its own.
 
     total_metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
     last_record: dict[str, Any] | None = None
+    attempts: list[dict[str, str]] = []
 
     for candidate in candidates:
         candidate_url = candidate["url"]
@@ -514,18 +582,21 @@ def fetch_company_website(
         else:
             truthful_source = "verified_name_slug"
 
-        record, metrics = fetch_website(candidate_url, timeout=timeout, max_bytes=max_bytes, source_type=truthful_source)
-        total_metrics["requests"] += metrics["requests"]
-        total_metrics["bytes"] += metrics["bytes"]
-        total_metrics["latencies_ms"].extend(metrics["latencies_ms"])
+        record, metrics = fetch_website(candidate_url, timeout=timeout, max_bytes=max_bytes, source_type=truthful_source, max_pages=IDENTITY_PAGES)
+        _add_metrics(total_metrics, metrics)
 
         if record.get("status") == "available":
             record["candidate_source"] = source_tag
             record["source_type"] = truthful_source
             record["source_class"] = truthful_source
-            # Evaluate identity gate and reverse proof
-            gated = apply_website_identity_gate(profile, record)
-            web_record = gated["website"]
+            # Staged crawl: gate on the homepage plus the top identity pages first, and only spend
+            # requests on the remaining subpages once the candidate passes or is a near miss. The
+            # final gate sees every page, so those candidates get the same decision as a full crawl.
+            remaining = record["value"].pop("_uncrawled_links", [])
+            web_record = apply_website_identity_gate(profile, copy.deepcopy(record) if remaining else record)["website"]
+            if remaining and (web_record.get("status") == "available" or _near_miss(web_record)):
+                _add_metrics(total_metrics, crawl_pages(record["value"], remaining, timeout=timeout, max_bytes=max_bytes))
+                web_record = apply_website_identity_gate(profile, record)["website"]
             if web_record.get("status") == "available":
                 # Successfully passed reverse proof!
                 web_record["source_class"] = truthful_source
@@ -535,6 +606,7 @@ def fetch_company_website(
                 last_record = web_record
         else:
             last_record = record
+        attempts.append({"url": candidate_url, "source": source_tag, "outcome": str(last_record.get("note") or last_record.get("status"))[:160]})
 
     # None of the candidates passed reverse proof
     note = "No candidates verified by reverse proof"
@@ -547,6 +619,7 @@ def fetch_company_website(
         candidates[0]["url"],
         note=note,
     )
+    res["attempts"] = attempts
     if last_record and "parent_or_group_site" in last_record:
         res["parent_or_group_site"] = last_record["parent_or_group_site"]
     return res, total_metrics

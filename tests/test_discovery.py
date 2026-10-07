@@ -255,3 +255,13 @@ def test_reverse_proof_accepts_footer_location() -> None:
     assert assessment["publishable"] is True
     assert assessment["score"] >= 0.95
 
+
+
+def test_slugs_cover_initials_places_and_com() -> None:
+    """Initials are kept, place names dropped, and .com tried after .no."""
+    assert "https://www.pe-gaarud.no" in generate_slug_candidates("P.E. GAARUD AS")
+    assert generate_slug_candidates("MUSIKK I INNLANDET AS")[0] == "https://www.musikkinnlandet.no"
+    assert "https://www.netsolution.no" in generate_slug_candidates("NETSOLUTION VIKEN AS")
+    assert "https://www.st-olav.no" in generate_slug_candidates("SAMEIET ST OLAV")
+    slugs = generate_slug_candidates("TAKSTOLFABRIKKEN AS")
+    assert slugs.index("https://www.takstolfabrikken.no") < slugs.index("https://www.takstolfabrikken.com")

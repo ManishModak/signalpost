@@ -1,13 +1,12 @@
 """Job postings and workforce career discovery module.
 
 This module inspects verified company websites for career/job pages,
-JSON-LD JobPosting structured data, and open vacancies. It also supports
-the NAV pam-stilling-feed public API when an authorized token is configured.
+JSON-LD JobPosting structured data, and open vacancies. The NAV job feed was
+evaluated and rejected (no per-company lookup within a run budget).
 """
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
 from urllib.parse import urlparse
@@ -22,7 +21,14 @@ CAREER_PATH_PATTERN = re.compile(
 RECRUITMENT_TEXT_PATTERN = re.compile(
     r"(?i)\b(?:ledige\s+stillinger|jobb\s+hos\s+oss|bli\s+en\s+av\s+oss|vi\s+søker|"
     r"ledig\s+stilling|open\s+positions|we\s+are\s+hiring|ledig\s+arbeid|bli\s+med\s+på\s+laget|"
-    r"karrieremuligheter|rekruttering|arbeidsplass|join\s+our\s+team)\b"
+    r"karrieremuligheter|join\s+our\s+team)\b"
+)
+
+# Wording that only an actual vacancy carries; a careers page saying "send an open application"
+# or "we are always looking" is not an opening.
+POSTING_SIGNAL_PATTERN = re.compile(
+    r"(?i)\b(?:søknadsfrist|tiltredelse|vikariat|fast\s+(?:stilling|ansettelse)|\d{1,3}\s*%\s*(?:stilling|fast|vikariat)|"
+    r"application\s+deadline|apply\s+(?:now|by|before))"
 )
 
 
@@ -62,9 +68,8 @@ def fetch_company_jobs(
 
     Evaluates:
     1. Structured JSON-LD JobPosting records on the verified website.
-    2. Dedicated career and vacancy pages matching Norwegian and English recruitment paths.
-    3. Recruitment callouts and vacancy listings in verified page text.
-    4. NAV public feed when NAV_API_TOKEN is available.
+    2. Career pages (by path or title) whose text shows an actual vacancy (deadline, start date, position type).
+    3. Workforce statements and registry headcount, which batch.py never publishes as job openings.
 
     Returns:
         (jobs_evidence_dict, run_metrics_dict)
@@ -107,69 +112,36 @@ def fetch_company_jobs(
             retrieved_at=website_record.get("retrieved_at") or retrieved,
         ), metrics
 
-    # Check 2: Dedicated career / job secondary pages
-    career_pages = [
-        page for page in pages
-        if CAREER_PATH_PATTERN.search(urlparse(str(page.get("url") or "")).path)
-        or RECRUITMENT_TEXT_PATTERN.search(str(page.get("title") or ""))
-    ]
-
-    if career_pages:
-        best_page = career_pages[0]
-        page_url = str(best_page.get("url") or homepage_url)
-        digest = str(best_page.get("content_sha256") or website_record.get("content_sha256") or ("0" * 64))
-        title = str(best_page.get("title") or "Karriere").strip()
-        excerpt = str(best_page.get("main_text_excerpt") or "").strip()[:800]
-        has_active_text = bool(RECRUITMENT_TEXT_PATTERN.search(excerpt))
-        if has_active_text:
-            return evidence(
-                "jobs",
-                "available",
-                "verified_company_careers",
-                page_url,
-                value={
-                    "strategy": "careers_and_job_postings_v1",
-                    "source": "verified_careers_page",
-                    "career_url": page_url,
-                    "title": title,
-                    "has_openings": True,
-                    "excerpt": excerpt,
-                    "postings": [{"title": title, "snippet": excerpt[:200], "url": page_url}],
-                },
-                content_sha256=digest,
-                retrieved_at=website_record.get("retrieved_at") or retrieved,
-            ), metrics
-
-    # Check 3: Recruitment statements on any verified page
+    # Check 2: Dedicated career / job pages that show an actual vacancy
     for page in pages:
-        text = str(page.get("main_text_excerpt") or "")
-        match = RECRUITMENT_TEXT_PATTERN.search(text)
-        if match:
-            page_url = str(page.get("url") or homepage_url)
-            digest = str(page.get("content_sha256") or website_record.get("content_sha256") or ("0" * 64))
-            start = max(0, match.start() - 100)
-            end = min(len(text), match.end() + 200)
-            snippet = text[start:end].strip()
-            return evidence(
-                "jobs",
-                "available",
-                "verified_company_careers",
-                page_url,
-                value={
-                    "strategy": "careers_and_job_postings_v1",
-                    "source": "verified_page_recruitment_callout",
-                    "career_url": page_url,
-                    "title": str(page.get("title") or ""),
-                    "has_openings": True,
-                    "excerpt": snippet,
-                    "postings": [{"title": match.group(0), "snippet": snippet, "url": page_url}],
-                },
-                content_sha256=digest,
-                retrieved_at=website_record.get("retrieved_at") or retrieved,
-            ), metrics
+        if not (CAREER_PATH_PATTERN.search(urlparse(str(page.get("url") or "")).path)
+                or RECRUITMENT_TEXT_PATTERN.search(str(page.get("title") or ""))):
+            continue
+        excerpt = str(page.get("main_text_excerpt") or "").strip()[:800]
+        if not POSTING_SIGNAL_PATTERN.search(excerpt):
+            continue
+        page_url = str(page.get("url") or homepage_url)
+        digest = str(page.get("content_sha256") or website_record.get("content_sha256") or ("0" * 64))
+        title = str(page.get("title") or "Karriere").strip()
+        return evidence(
+            "jobs",
+            "available",
+            "verified_company_careers",
+            page_url,
+            value={
+                "strategy": "careers_and_job_postings_v1",
+                "source": "verified_careers_page",
+                "career_url": page_url,
+                "title": title,
+                "has_openings": True,
+                "excerpt": excerpt,
+                "postings": [{"title": title, "snippet": excerpt[:200], "url": page_url}],
+            },
+            content_sha256=digest,
+            retrieved_at=website_record.get("retrieved_at") or retrieved,
+        ), metrics
 
-
-    # Check 4: Verified website workforce statements (e.g. "12 ansatte")
+    # Check 3: Verified website workforce statements (e.g. "12 ansatte")
     workforce_pattern = re.compile(r"(?i)\b(\d+)\s+(?:ansatte|årsverk|aarsverk)\b")
     for page in pages:
         text = str(page.get("main_text_excerpt") or "")
@@ -194,13 +166,7 @@ def fetch_company_jobs(
                 retrieved_at=website_record.get("retrieved_at") or retrieved,
             ), metrics
 
-    # Check 5: NAV token if present
-    nav_token = os.environ.get("NAV_API_TOKEN")
-    if nav_token:
-        # If NAV token is supplied, query NAV API
-        pass  # Graceful fallback if no NAV token or no NAV vacancies
-
-    # Check 6: Official workforce / employee reporting from registry
+    # Check 4: Official workforce / employee reporting from registry
     reg_rec = (profile.get("evidence") or {}).get("registry_live") or {}
     reg_val = reg_rec.get("value") or {}
     emp_count = reg_val.get("employees")

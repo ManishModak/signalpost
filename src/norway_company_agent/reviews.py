@@ -19,6 +19,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from .evidence import evidence, utc_now
+from .http import polite_domain_delay
 
 UA = "SignalpostResearchPOC/1.0 (https://builderr.ai; bounded qualification run)"
 
@@ -158,6 +159,7 @@ def fetch_company_reviews(
     else:
         started = time.monotonic()
         try:
+            polite_domain_delay("www.fagfolkguiden.no", min_interval=0.5)
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
             with urllib.request.urlopen(req, timeout=timeout) as response:
                 if response.status == 200:

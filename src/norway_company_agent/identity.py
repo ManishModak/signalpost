@@ -276,9 +276,6 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
             group_org = overordnet_enhet
         else:
             is_competing_org = True
-    elif is_parent_brand_stem:
-        is_parent_or_group = True
-        group_org = sorted(competing_orgs)[0] if competing_orgs else None
 
     # Evaluation Rules
     if any(marker in normalized_raw for marker in parked_markers):
@@ -290,6 +287,10 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     elif is_competing_org:
         score = 0.2
         reasons.append(f"different organisation number found on candidate domain ({list(detected_orgs)[:2]})")
+    elif is_parent_brand_stem:
+        # A shared brand stem alone does not prove a group relation; abstain instead of labelling one.
+        score = 0.3
+        reasons.append("site matches the brand stem but omits a distinguishing name token; relation unproven")
     elif is_holding_company and (not org_digits or org_digits not in compact_candidate):
         score = 0.1
         reasons.append("holding company (name contains HOLDING or NACE 64.2x) requires exact 9-digit organisation number on website")
@@ -305,6 +306,14 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     elif org_digits and org_digits in compact_candidate:
         score = 0.85
         reasons.append("organisation number appears on secondary page, but homepage represents group or parent entity")
+    elif (
+        candidate_source in {"verified_company_email_domain", "registry_email_domain"}
+        and exact_homepage_name and substantive_homepage and independent_matches_count >= 1
+    ):
+        # The registry itself links this domain through the company's e-mail address, so it is
+        # held to the registry-homepage bar rather than the guessed-slug bar.
+        score = 0.92
+        reasons.append(f"registry e-mail domain verified with exact legal name plus {independent_matches_count} independent registry match(es)")
     elif candidate_source in {"verified_company_email_domain", "registry_email_domain", "verified_name_slug", "name_slug"}:
         # Rule for email-domain or slug candidates without org number:
         # Requires exact legal name + at least TWO independent non-name registry matches

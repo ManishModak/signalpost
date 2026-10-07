@@ -837,6 +837,10 @@ class WebsiteTests(unittest.TestCase):
         soup = BeautifulSoup('<a href="https://www.linkedin.com/company/example/">LinkedIn</a><a href="/about">About</a>', "html.parser")
         self.assertEqual(_social_links("https://example.no", soup), [{"platform": "linkedin", "url": "https://linkedin.com/company/example"}])
 
+    def test_extracts_publisher_meta_facebook_page(self):
+        soup = BeautifulSoup('<meta property="article:publisher" content="https://www.facebook.com/Energisenteret/" />', "html.parser")
+        self.assertEqual(_social_links("https://eis.no/", soup), [{"platform": "facebook", "url": "https://facebook.com/Energisenteret"}])
+
     def test_extracts_embedded_company_social_profiles(self):
         soup = BeautifulSoup(
             '<div class="fb-page" data-href="https://www.facebook.com/ExampleCompany"></div>'
@@ -1063,6 +1067,11 @@ class OfficialNormalizationTests(unittest.TestCase):
         self.assertEqual(record["revenue"], 12)
         self.assertEqual(record["operating_result"], 0)
         self.assertEqual(record["currency"], "NOK")
+
+    def test_financials_put_latest_period_first(self):
+        body = [{"regnskapsperiode": {"tilDato": f"{year}-12-31"}, "resultatregnskapResultat": {"driftsresultat": {"driftsinntekter": {"sumDriftsinntekter": year}}}} for year in (2023, 2025, 2024)]
+        records = normalize_financials(body)["records"]
+        self.assertEqual([r["revenue"] for r in records], [2025, 2024, 2023])
 
     def test_financial_history_is_sorted_and_links_to_official_pdfs(self):
         record = normalize_financial_history(["2024", "2022", "2024", "invalid"], "923609016")

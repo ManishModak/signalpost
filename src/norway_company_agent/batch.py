@@ -147,7 +147,7 @@ def mark_budget_exhausted(profile: dict[str, Any], modules: Iterable[str]) -> di
                 "budget_exhausted",
                 "time_budget_manager",
                 f"signalpost://budget-exhausted/{mod}",
-                note="Processing time budget exhausted before module execution",
+                note="Run budget (time or outbound requests) exhausted before module execution",
                 retrieved_at=now,
                 content_sha256="",
             )
@@ -299,7 +299,7 @@ def terminal_envelope(
 
     # If a parent or group website was verified, publish as labelled relation
     group_site = web_rec.get("parent_or_group_site")
-    if group_site and group_site.get("url"):
+    if group_site and group_site.get("url") and group_site.get("group_org"):
         claims.append({
             "field": "parent_or_group_site",
             "value": group_site.get("url"),

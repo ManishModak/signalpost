@@ -18,6 +18,7 @@ BLOCKED_DISCOVERY_HOSTS = {
 GENERIC_NAME_TOKENS = {
     "as", "asa", "ans", "da", "enk", "sa", "nuf", "sti", "iks", "sam", "ba", "ks",
     "company", "norge", "norway", "gruppen", "group", "holding", "invest", "eiendom",
+    "sameiet", "sameie", "borettslag", "brl", "stiftelsen", "stiftelse",
 }
 FREE_MAIL_DOMAINS = {
     "gmail.com", "hotmail.com", "outlook.com", "live.com", "yahoo.com", "yahoo.no",
@@ -31,38 +32,67 @@ PROFESSIONAL_PREFIXES = {
 }
 
 
-def generate_slug_candidates(name: str) -> list[str]:
-    """Generate domain permutations from company legal name."""
-    tokens = _tokens(name)
-    distinctive = [t for t in tokens if t not in GENERIC_NAME_TOKENS]
+PLACE_TOKENS = {
+    "oslo", "bergen", "trondheim", "stavanger", "viken", "vestfold", "telemark", "agder", "rogaland",
+    "vestland", "innlandet", "nordland", "troms", "finnmark", "trondelag", "more", "romsdal", "ostfold",
+    "akershus", "buskerud", "hordaland", "sogn", "fjordane", "hedmark", "oppland", "sor", "nord", "vest", "ost",
+}
+
+
+def _slug_tokens(name: str) -> list[str]:
+    """Name tokens with runs of single letters joined as initials ("P.E. GAARUD" -> ["pe", "gaarud"]).
+
+    A lone single letter ("MUSIKK I INNLANDET") is dropped, as it is in hostnames.
+    """
+    text = str(name or "").translate(str.maketrans({"ø": "o", "å": "a", "æ": "ae", "Ø": "O", "Å": "A", "Æ": "AE"}))
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().casefold()
+    tokens: list[str] = []
+    initials = ""
+    for token in re.findall(r"[a-z0-9]+", text):
+        if len(token) == 1:
+            initials += token
+            continue
+        if len(initials) >= 2:
+            tokens.append(initials)
+        initials = ""
+        tokens.append(token)
+    if len(initials) >= 2:
+        tokens.append(initials)
+    return tokens
+
+
+def generate_slug_candidates(name: str, places: set[str] | None = None) -> list[str]:
+    """Guess company domains from the legal name, most likely first.
+
+    Variants: all distinctive tokens (compact and hyphenated), without a professional prefix,
+    without trailing place names (registry municipality or county), and the first token alone
+    when it is long enough to be a brand. Each slug is tried on .no and then .com.
+    Guesses are only crawl candidates; the identity gate decides publication.
+    """
+    places = {p for p in (places or set())} | PLACE_TOKENS
+    distinctive = [t for t in _slug_tokens(name) if t not in GENERIC_NAME_TOKENS]
     if not distinctive:
         return []
 
-    slugs = []
-    # All distinctive tokens combined
-    compact = "".join(distinctive)
-    if len(compact) >= 3:
-        slugs.append(compact)
-
-    # Hyphenated if multiple tokens
-    if len(distinctive) >= 2:
-        slugs.append("-".join(distinctive))
-
-    # If prefix is professional prefix like arkitektfirma, also try without prefix
+    variants: list[list[str]] = [distinctive]
     if len(distinctive) >= 2 and distinctive[0] in PROFESSIONAL_PREFIXES:
-        slugs.append("".join(distinctive[1:]))
-        if len(distinctive[1:]) >= 2:
-            slugs.append("-".join(distinctive[1:]))
-
-    # If distinctive ends with norge/gruppen, also try without
+        variants.append(distinctive[1:])
     if len(distinctive) >= 2 and distinctive[-1] in {"norge", "gruppen", "group"}:
-        slugs.append("".join(distinctive[:-1]))
+        variants.append(distinctive[:-1])
+    without_places = [t for t in distinctive if t not in places]
+    if without_places and without_places != distinctive:
+        variants.append(without_places)
+    if len(distinctive) >= 2 and len(distinctive[0]) >= 5 and distinctive[0] not in places | PROFESSIONAL_PREFIXES:
+        variants.append(distinctive[:1])
 
-    domains = []
-    for slug in slugs:
-        if len(slug) >= 3:
-            domains.append(f"https://www.{slug}.no")
-            domains.append(f"http://{slug}.no")
+    slugs: list[str] = []
+    for tokens in variants:
+        for slug in ("".join(tokens), "-".join(tokens)):
+            if len(slug) >= 3 and slug not in slugs:
+                slugs.append(slug)
+
+    domains = [f"https://www.{slug}.no" for slug in slugs]
+    domains += [f"https://www.{slug}.com" for slug in slugs]
     return domains
 
 
@@ -108,7 +138,8 @@ def generate_website_candidates(profile: dict[str, Any], max_candidates: int = 5
 
     # 3. Name-based domain permutations
     name = str(profile.get("name") or "")
-    for url in generate_slug_candidates(name):
+    places = set(_slug_tokens(profile.get("municipality") or ""))
+    for url in generate_slug_candidates(name, places):
         if len(candidates) >= max_candidates:
             break
         add_candidate(url, "name_slug")

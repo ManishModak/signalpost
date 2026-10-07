@@ -10,6 +10,36 @@ import re
 from typing import Any
 
 
+def _money(value: float, currency: str) -> str:
+    """Format an amount compactly, e.g. 4.18 MNOK or 950k NOK."""
+    if abs(value) >= 1_000_000:
+        return f"{value / 1_000_000:,.2f} M{currency}"
+    if abs(value) >= 1_000:
+        return f"{value / 1_000:,.0f}k {currency}"
+    return f"{value:,.0f} {currency}"
+
+
+def _period_year(record: dict[str, Any]) -> str:
+    period = record.get("period")
+    if isinstance(period, dict):
+        return str(period.get("tilDato") or period.get("fraDato") or "")[:4]
+    return str(period or record.get("year") or "")[:4]
+
+
+def _revenue_trend(records: list[dict[str, Any]], currency: str) -> str | None:
+    """Describe revenue change from the oldest to the latest filed year (records are newest-first)."""
+    points = [(_period_year(r), r.get("revenue")) for r in records if r.get("revenue") is not None and _period_year(r)]
+    if len(points) < 2:
+        return None
+    (latest_year, latest), (first_year, first) = points[0], points[-1]
+    if latest_year == first_year or not first:
+        return None
+    change = (latest - first) / abs(first)
+    direction = "up" if change > 0.02 else "down" if change < -0.02 else "flat"
+    amount = f" {abs(change):.0%}" if direction != "flat" else ""
+    return f"Revenue {direction}{amount} since {first_year} ({_money(first, currency)} to {_money(latest, currency)})"
+
+
 def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Build a deterministic, citation-ready claims index for all accepted evidence records."""
     claims: dict[str, dict[str, Any]] = {}
@@ -29,16 +59,26 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
         org_form = reg_val.get("legal_form") or reg_val.get("org_form") or reg_val.get("organisasjonsform") or {}
         form_code = org_form if isinstance(org_form, str) else (org_form.get("kode") or org_form.get("code") or "AS")
 
-        reg_date = reg_val.get("registration_date") or reg_val.get("registreringsdatoEnhetsregisteret") or "registered"
+        founded = reg_val.get("founded") or reg_val.get("stiftelsesdato") or reg_val.get("registration_date") or reg_val.get("registreringsdatoEnhetsregisteret")
 
         addr = reg_val.get("business_address") or reg_val.get("forretningsadresse") or reg_val.get("postal_address") or reg_val.get("postadresse") or {}
         municipality = (addr.get("kommune") or addr.get("poststed") or addr.get("municipality") if isinstance(addr, dict) else "") or "Norway"
 
-        sector_str = f" operating under NACE {nace_code} ({nace_desc})" if nace_code else f" operating in {nace_desc}"
-        fact_summary = (
-            f"{legal_name} ({org_nr}) is a registered Norwegian {form_code} in {municipality}, "
-            f"established {reg_date},{sector_str}"
-        )
+        parts = [f"{legal_name} ({org_nr}) is a Norwegian {form_code} based in {municipality.title()}"]
+        if founded:
+            parts[0] += f", founded {founded}"
+        activity = reg_val.get("activity")
+        if activity:
+            parts.append(f"Registered activity: \"{activity.strip().rstrip('.').strip()}\"")
+        if nace_code:
+            parts.append(f"Industry: {nace_desc} (NACE {nace_code})")
+        if reg_val.get("in_group"):
+            parts.append("The registry marks it as part of a corporate group")
+        if reg_val.get("bankrupt"):
+            parts.append("The registry records a bankruptcy")
+        if reg_val.get("liquidating"):
+            parts.append("The registry records that it is being wound up")
+        fact_summary = "; ".join(parts)
     else:
         fact_summary = f"Official registry record for {org_nr} is unavailable"
 
@@ -102,18 +142,21 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
             if latest.get("total_assets") is not None
             else latest.get("sum_eiendeler")
         )
-        currency = latest.get("currency", "NOK")
+        currency = latest.get("currency") or "NOK"
 
-        parts = [f"Fiscal year {year}"]
+        parts = []
         if rev is not None:
-            parts.append(f"revenue: {rev:,.0f} {currency}")
+            parts.append(f"revenue {_money(rev, currency)}")
         if profit is not None:
-            parts.append(f"operating profit: {profit:,.0f} {currency}")
+            margin = f" ({profit / rev:.0%} margin)" if rev else ""
+            parts.append(f"operating result {_money(profit, currency)}{margin}")
         if equity is not None:
-            parts.append(f"equity: {equity:,.0f} {currency}")
-        if assets is not None:
-            parts.append(f"total assets: {assets:,.0f} {currency}")
-        fact_summary = f"Latest annual accounts ({'; '.join(parts)})"
+            ratio = f" ({equity / assets:.0%} of assets)" if assets else ""
+            parts.append(f"equity {_money(equity, currency)}{ratio}")
+        fact_summary = f"In {year}: {', '.join(parts) or 'accounts filed without headline figures'}"
+        trend = _revenue_trend(records, currency)
+        if trend:
+            fact_summary += f"; {trend[0].lower()}{trend[1:]}"
     else:
         fact_summary = f"Annual statutory accounts are not available in public registry (status: {fin_status})"
 
@@ -163,12 +206,13 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
         leadership_parts = []
         if ceo:
-            leadership_parts.append(f"General Manager / CEO: {ceo}")
+            leadership_parts.append(f"CEO (daglig leder) {ceo}")
         if chair:
-            leadership_parts.append(f"Board Chair: {chair}")
+            leadership_parts.append(f"board chair {chair}")
         if members:
-            leadership_parts.append(f"Board members: {len(members)}")
-        fact_summary = f"Corporate leadership structure ({'; '.join(leadership_parts) if leadership_parts else f'{len(role_list)} registered roles'})"
+            leadership_parts.append(f"{len(members)} other board member(s)")
+        fact_summary = ("; ".join(leadership_parts) if leadership_parts else f"{len(role_list)} registered roles")
+        fact_summary = fact_summary[0].upper() + fact_summary[1:]
     else:
         fact_summary = f"Corporate roles and board members not found (status: {roles_status})"
 
@@ -218,7 +262,7 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
         socials = web_val.get("social_links") or []
         social_platforms = [s.get("platform") for s in socials if s.get("platform")]
         social_str = f" with verified owned profiles ({', '.join(social_platforms)})" if social_platforms else ""
-        fact_summary = f"Verified corporate website at {final_url} ('{desc[:100]}'){social_str}."
+        fact_summary = f"Its website {final_url} says: \"{desc[:160].strip()}\"{social_str}."
     else:
         fact_summary = f"No verified corporate website established for entity (status: not_found)."
 
@@ -323,7 +367,7 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
     if changes:
         chg_desc = f"Observed {len(changes)} state change(s) since previous snapshot: {', '.join(str(c) for c in changes[:2])}."
     else:
-        chg_desc = "Initial baseline snapshot; zero historical state changes recorded."
+        chg_desc = "First snapshot; no earlier run to compare against."
 
     claims["CLM-CHG-01"] = {
         "claim_id": "CLM-CHG-01",
@@ -354,30 +398,30 @@ def synthesize_company_profile(
     if id_claim["status"] == "available":
         what_text = f"{id_claim['fact_summary'].rstrip('.')} [CLM-ID-01]."
         if web_claim["status"] == "available":
-            what_text += f" Commercial web operations and public profile are documented at {web_claim['fact_summary'].rstrip('.')} [CLM-WEB-01]."
+            what_text += f" {web_claim['fact_summary'].rstrip('.')} [CLM-WEB-01]."
     else:
         what_text = f"Official registration details for {legal_name} ({org_nr}) are currently unverified in public registers [CLM-ID-01]."
 
     # Section 2: Latest Numbers
     fin_claim = claims["CLM-FIN-01"]
     if fin_claim["status"] == "available":
-        numbers_text = f"According to statutory accounting filings, {fin_claim['fact_summary'].rstrip('.')} [CLM-FIN-01]."
+        numbers_text = f"{fin_claim['fact_summary'].rstrip('.')} [CLM-FIN-01]."
     else:
         numbers_text = f"Statutory annual financial figures are not publicly filed or currently unavailable for this entity [CLM-FIN-01]."
 
     # Section 3: Leadership & Governance
     rol_claim = claims["CLM-ROL-01"]
     if rol_claim["status"] == "available":
-        lead_text = f"Corporate governance is established with {rol_claim['fact_summary'].rstrip('.')} [CLM-ROL-01]."
+        lead_text = f"{rol_claim['fact_summary'].rstrip('.')} [CLM-ROL-01]."
     else:
         lead_text = f"Executive management and board composition are not currently recorded in the registry [CLM-ROL-01]."
 
     # Section 4: Hiring & Workforce
     job_claim = claims["CLM-JOB-01"]
     if job_claim["status"] == "available":
-        hiring_text = f"Regarding staffing and recruitment, {job_claim['fact_summary'].rstrip('.')} [CLM-JOB-01]."
+        hiring_text = f"{job_claim['fact_summary'].rstrip('.')} [CLM-JOB-01]."
     else:
-        hiring_text = f"No active hiring postings or workforce announcements were observed on verified channels [CLM-JOB-01]."
+        hiring_text = f"No open job postings found on verified channels [CLM-JOB-01]."
 
     # Section 5: Changes Since Last Run
     chg_claim = claims["CLM-CHG-01"]
@@ -386,20 +430,20 @@ def synthesize_company_profile(
     # Section 6: Unknowns & Honest Absences
     unknowns_list: list[str] = []
     if web_claim["status"] != "available":
-        unknowns_list.append("Website: unverified or absent registered domain (status: not_found)")
+        unknowns_list.append("no website we could verify belongs to this company")
     if fin_claim["status"] != "available":
-        unknowns_list.append("Financials: annual statutory accounts not published (status: not_available)")
+        unknowns_list.append("no annual accounts in the public register")
     if rol_claim["status"] != "available":
-        unknowns_list.append("Leadership: board structure not available in registry (status: not_found)")
+        unknowns_list.append("no registered roles")
     if job_claim["status"] != "available":
-        unknowns_list.append("Hiring: active recruitment postings not detected (status: not_found)")
+        unknowns_list.append("no open job postings found")
     if claims["CLM-NWS-01"]["status"] != "available":
-        unknowns_list.append("News: recent press releases or articles not observed (status: not_found)")
+        unknowns_list.append("no recent company news found")
     if claims["CLM-REV-01"]["status"] != "available":
-        unknowns_list.append("Reviews: public ratings or customer reviews not observed (status: not_found)")
+        unknowns_list.append("no public customer reviews found")
 
     if unknowns_list:
-        unknowns_text = f"Unobserved parameters: {'; '.join(unknowns_list)}."
+        unknowns_text = f"Unknown: {'; '.join(unknowns_list)}."
     else:
         unknowns_text = "All primary field families possess verified evidence."
 

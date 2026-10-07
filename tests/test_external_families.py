@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -62,7 +64,7 @@ def test_jobs_from_career_secondary_page() -> None:
                 {
                     "url": "https://nilsen-bygg.no/karriere",
                     "title": "Karriere og ledige stillinger",
-                    "main_text_excerpt": "Vi søker dyktige tømrere og prosjektledere til spennende prosjekter i Oslo.",
+                    "main_text_excerpt": "Vi søker tømrer i 100% fast stilling til prosjekter i Oslo. Søknadsfrist 15. oktober.",
                     "content_sha256": "c" * 64,
                 }
             ],
@@ -75,6 +77,21 @@ def test_jobs_from_career_secondary_page() -> None:
     assert rec["content_sha256"] == "c" * 64
     assert rec["value"]["source"] == "verified_careers_page"
     assert rec["value"]["has_openings"] is True
+
+
+def test_jobs_ignore_pages_without_an_actual_vacancy() -> None:
+    """Privacy pages mentioning recruitment and open-application careers pages are not openings."""
+    def site(pages: list[dict]) -> dict:
+        return {"status": "available", "source_url": "https://example.no/", "value": {
+            "final_url": "https://example.no/", "pages": pages}}
+    junk = [
+        {"url": "https://example.no/personvern", "title": "Rekruttering",
+         "main_text_excerpt": "Vi behandler personopplysninger ved rekruttering og om arbeidsplass."},
+        {"url": "https://example.no/karriere", "title": "Ledige stillinger",
+         "main_text_excerpt": "Vi trenger alltid nye medarbeidere. Send en uoppfordret søknad."},
+    ]
+    rec, _ = fetch_company_jobs({"organisation_number": "999888777"}, site(junk))
+    assert rec["status"] == "not_found"
 
 
 def test_jobs_from_workforce_statement() -> None:
@@ -301,3 +318,32 @@ def test_reviews_fagfolkguiden_identity_mismatch_rejected() -> None:
         # Must be rejected because reverse proof failed
         assert rec["status"] == "not_found"
         assert "No verified customer ratings" in rec["note"]
+
+
+def test_news_ignores_undated_old_and_navigation_articles() -> None:
+    """SEO-plugin Article markup on standing pages, or years-old posts, is not news."""
+    recent = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    def site(articles: list[dict]) -> dict:
+        return {"status": "available", "source_url": "https://example.no/", "value": {
+            "final_url": "https://example.no/", "title": "Example", "pages": [], "json_ld": articles}}
+    stale = [
+        {"@type": "Article", "headline": "Referanser", "datePublished": recent},
+        {"@type": "Article", "headline": "Kontakt old", "datePublished": "2015-05-28"},
+        {"@type": "Article", "headline": "Example"},
+    ]
+    rec, _ = fetch_company_news({"organisation_number": "999888777"}, site(stale))
+    assert rec["status"] == "not_found"
+    rec, _ = fetch_company_news({"organisation_number": "999888777"}, site(stale + [{"@type": "NewsArticle", "headline": "Ny avtale med Equinor", "datePublished": recent}]))
+    assert rec["status"] == "available"
+    assert [a["headline"] for a in rec["value"]["articles"]] == ["Ny avtale med Equinor"]
+
+    # Branded navigation titles and old undated news-path posts are dropped too.
+    nav = [{"@type": "Article", "headline": "Personvern - Example", "datePublished": recent}]
+    rec, _ = fetch_company_news({"organisation_number": "999888777"}, site(nav))
+    assert rec["status"] == "not_found"
+    old_page = {"url": "https://example.no/nyheter/agrisja", "title": "Vi deltok på Agrisjå 2021",
+                "main_text_excerpt": "Vi delte stand med NTE."}
+    record = site([])
+    record["value"]["pages"] = [old_page]
+    rec, _ = fetch_company_news({"organisation_number": "999888777"}, record)
+    assert rec["status"] == "not_found"

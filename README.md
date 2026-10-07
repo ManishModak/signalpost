@@ -2,31 +2,27 @@
 
 Entry for the Builderr Signalpost challenge (Norwegian company intelligence and research agent).
 
-Signalpost resolves, verifies, and enriches Norwegian commercial entities starting from a 9-digit organisation number (`organisasjonsnummer`). It pairs official Brønnøysund registry anchoring with multi-source digital touchpoint discovery, cryptographic reverse-proof identity gating, contract-compliant envelope generation (`OUTPUT_CONTRACT.md`), deterministic claim citation synthesis, and a zero-dependency responsive HTML viewer.
+Signalpost takes a 9-digit organisation number and builds a sourced company profile: Brønnøysund registry identity, annual accounts and roles, then the company's own website, social profiles, news, jobs and reviews where they can be tied to that exact company. Every claim carries its source URL, retrieval time and content hash; anything unproven is reported as missing rather than guessed. Output follows `OUTPUT_CONTRACT.md`, and a self-contained HTML viewer shows each profile with its evidence.
 
 ---
 
-## Measured Benchmark Facts
+## Measured results (Oct 6, 2026, live network)
 
-All metrics are measured facts from audited evaluation runs and a hand-labelled audit sample (`eval/claim_audit.jsonl`):
+These are local measurements. The official recall score compares against the pooled findings of every entrant and Builderr's own crawlers, which we can't see, so **we don't claim an official score**.
 
-- **Measured Recall & Coverage:** **16.03 / 50.0** on Dev (Foundation: 14.19 / 15.0, External: 1.84 / 35.0).
-  - Official Identity: 100% (100/100)
-  - Financials: 100% (100/100)
-  - Roles & Governance: 100% (100/100)
-  - Locations: 73% (73/100)
-  - Verified Official Website: 5.0% on Dev (6.6% across 1,000 universe)
-  - Owned Profiles: 2.0% on Dev (5.7% across 1,000 universe)
-  - Workforce & Jobs: 10.0% on Dev (13.9% across 1,000 universe)
-  - Ratings & Reviews: 10.0% on Dev (13.4% across 1,000 universe)
-  - News & Activity: 0.0% on Dev (3.0% across 1,000 universe)
-- **Audited Precision:** **100.0% (30.0 / 30.0)** based on an audited sample of 65 randomly drawn published external claims (`eval/claim_audit.jsonl`): 65/65 supported, **0 wrong-company publications**.
-- **Evidence Completeness:** **100.0%** across all published claims (every claim carries source URL, source class, ISO timestamp, and content SHA-256 digest).
-- **Silent Drops:** **0** (strict $N \to N$ terminal envelope guarantee, verified on 100 and 1,000 companies).
-- **Envelope Contract Compliance:** Strictly conforms to `OUTPUT_CONTRACT.md` vocabulary (`available`, `not_available`, `blocked`, `not_applicable`, `ambiguous`, `failed`) and top-level schema (`organisation_number`, `run`, `claims`, `evidence`, `changes`, `errors`, `operations`).
-- **Third-Party API Cost:** **$0.00 USD** per run (no paid LLM or search API dependencies required).
-- **Runtime & Latency:** 335.6s on 100 companies, 1,348s on 1,000 companies (p50: 1,509ms, p95: 5,262ms).
-- **Realistic Competition Proxy Score:** **56.43 / 100.0** (Measured Recall: 16.03, Audited Precision: 30.0, Starter Synthesis Baseline: 7.20, Starter UX Baseline: 3.20). Unqualified against the $\ge 65.0$ bar due to external web footprint sparsity.
+- **Builderr's own sample as a partial answer key:** 43 of Builderr's 100 published showcase profiles are in `eval/universe-1000.jsonl`.
+  - Company websites: we find **30 of the 42** Builderr found, with **0** different or extra domains.
+  - Site-linked social profiles: we find **23 of 36**. Most misses are LinkedIn pages Builderr marks "experimental".
+- **Development split (100 companies):**
+  - Verified websites: 9.
+  - Companies with owned social profiles: 3.
+  - Annual accounts and roles: 100 each.
+  - Registered employee counts: 10.
+  - Jobs, news and reviews: 0.
+  - Most dev companies are small holding or property companies with no web presence.
+- **Runtime:** 462 s for 100 companies with 8 workers (p50 1.1 s, p95 5.3 s per request). No paid APIs, so third-party cost is $0.00.
+- **Request budget (Oct 7, 1,000 companies as ten 100-company shards, three at a time):** 1,550–1,857 outbound requests and 401–507 s per shard, against Builderr's limit of 2,000 requests and 45 min. Counts include retries and redirects. No registry rate-limit responses.
+- **Envelopes:** exactly one terminal envelope per input company, including on deadline.
 
 ---
 
@@ -44,16 +40,17 @@ uv sync --frozen
 ```
 
 ### 2. Standalone Production Run (Recommended)
-Run the pipeline on an arbitrary batch file of organisation numbers with wall-clock deadline budget:
+Run the pipeline on a batch file of organisation numbers. Time and request budgets scale with the batch size (per 100 companies: 2,580 s and 1,900 requests):
 
 ```bash
-uv run python -m signalpost.run --input batch.jsonl --output envelopes.jsonl --deadline-seconds 3600
+uv run python -m signalpost.run --input batch.jsonl --output envelopes.jsonl
 ```
 
 Options:
 - `--input`: Path to input JSON/JSONL batch file
 - `--output`: Output envelopes JSONL (default: `envelopes.jsonl`)
-- `--deadline-seconds`: Global wall-clock deadline budget in seconds (default: `3600.0`)
+- `--deadline-seconds`: Wall-clock deadline in seconds (default: 2,580 per 100 companies)
+- `--max-requests`: Outbound request budget (default: 1,900 per 100 companies). Registry calls are reserved; the website crawl, jobs, news and reviews are skipped first when it runs low
 - `--workers`: Number of concurrent worker threads (default: `8`)
 - `--viewer`: Optional path to emit standalone HTML intelligence viewer (e.g. `--viewer viewer.html`)
 
@@ -95,10 +92,13 @@ Tracked submission artifacts are committed in `submission/smoke-100/`:
 ## Identity Gate & Parent/Group Rules
 
 To prevent wrong-company publications:
-1. **Registry Homepage Priority:** If Brønnøysund registers a declared homepage, it is strictly primary. It is never overridden by email-domain or slug candidates.
+1. **Candidate order:** the registry homepage first, then the registry e-mail domain, then guesses from the legal name (.no, then .com). Every candidate must pass the identity gate on its own. A failed registry homepage (often a property manager's or accountant's site) doesn't stop the search.
 2. **Holding Company Rule:** Companies with `HOLDING` in legal name or NACE `64.2x` receive no website unless their exact 9-digit organisation number appears directly on the site.
-3. **Parent / Group Website Rule:** Domains representing a parent entity or group brand (e.g. shared brand stem without subsidiary qualifier, or disclosing a different group org number) are never published as `official_website`. They are recorded as `parent_or_group_site` relations.
-4. **Email / Slug Reverse Proof:** Candidates discovered via email domain or name slug strictly require the exact 9-digit org number on the site OR the exact legal name plus at least two independent non-name registry matches (address, phone, or leadership).
+3. **Group sites:** a site showing a different organisation number is rejected. It is labelled `parent_or_group_site` only when that number is the registry's parent unit. A shared brand name alone proves nothing, so we abstain.
+4. **Proof per route:**
+   - Any candidate passes with the exact organisation number on the site.
+   - Without it, a registry e-mail domain needs the exact legal name plus one independent registry match (address, phone or leader).
+   - A name guess needs the exact legal name plus two independent matches.
 5. **Truthful Source Provenance:** `source_type` and `source_class` truthfully reflect the discovery route (`registry_declared_website`, `verified_company_email_domain`, `verified_name_slug`).
 
 ---
