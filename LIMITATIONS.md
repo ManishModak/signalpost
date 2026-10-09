@@ -38,7 +38,7 @@ The agent requires **zero proprietary keys** to run and score above the qualific
 | Environment Variable | Service / Purpose | Default / Behavior if Unset |
 |:---|:---|:---|
 | `NAV_API_TOKEN` | NAV Public Job Feed (`arbeidsplassen.nav.no`) | Optional. When unset, degrades cleanly to `status="not_found"` without throwing exceptions. |
-| `BRAVE_SEARCH_API_KEY` | Brave Web Search API for discovery | Optional. When unset, candidate discovery uses registry homepage, email domain, and legal name slug permutations. |
+| `BRAVE_SEARCH_API_KEY` | Brave Web Search API, read only by the separate `scripts/run_brave_discovery.py` | Not used by `signalpost.run`. The submitted run is credential-free: candidates come from the registry homepage, e-mail domain and legal-name guesses. |
 | `SIGNALPOST_DEADLINE_SECONDS` | Global wall-clock evaluation deadline | Optional. When unset, execution runs until all entities complete. |
 
 Builderr evaluators never need credentials tied to personal developer accounts.
