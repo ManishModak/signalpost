@@ -163,3 +163,26 @@ def test_module_crash_is_reported_as_source_error_not_budget_cut(monkeypatch, tm
     row = json.loads((tmp_path / "cp.jsonl").read_text())
     assert row["evidence"]["website"]["status"] == "source_error"
     assert "boom" in row["evidence"]["website"]["note"]
+
+
+def test_group_structure_is_not_fetched_when_the_registry_says_no_group() -> None:
+    from norway_company_agent.http import FetchResult
+    from norway_company_agent.official import fetch_official_modules
+
+    def run(in_group: bool) -> tuple[list[str], dict[str, Any]]:
+        fetched: list[str] = []
+
+        def fake_fetch(url: str) -> FetchResult:
+            fetched.append(url)
+            body = {"organisasjonsnummer": "123456789", "navn": "Example AS", "erIKonsern": in_group} if url.endswith("/enheter/123456789") else {}
+            return FetchResult(url, 200, 1, 1, body)
+
+        records, _ = fetch_official_modules("123456789", {"registry_live", "group"}, fetcher=fake_fetch)
+        return fetched, records
+
+    fetched, records = run(in_group=False)
+    assert not any("konsernstruktur" in url for url in fetched)
+    assert records["group"]["status"] == "not_applicable"
+
+    fetched, records = run(in_group=True)
+    assert any("konsernstruktur" in url for url in fetched)

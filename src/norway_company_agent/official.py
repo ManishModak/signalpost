@@ -181,6 +181,7 @@ def normalize_entity(body: Any) -> dict[str, Any]:
         "in_group": body.get("erIKonsern"),
         "parent_organisation_number": body.get("overordnetEnhet"),
         "vat_registered": body.get("registrertIMvaregisteret"),
+        "deleted_on": body.get("slettedato"),
     }
 
 
@@ -205,6 +206,16 @@ def fetch_official_modules(org: str, modules: set[str], fetcher: Callable[[str],
     }
     for module, (url, source_type) in endpoints.items():
         if module not in modules:
+            continue
+        live = records.get("registry_live") or {}
+        if module == "group" and (live.get("value") or {}).get("in_group") is False:
+            # The registry says the company is in no group, and the structure endpoint then only
+            # returns 404 (925 of 925 such companies on Oct 7), so cite the registry and save the call.
+            records[module] = evidence(
+                module, "not_applicable", source_type, live.get("source_url") or BRREG_ENTITY.format(org=org),
+                note="Not part of a group: the registry reports erIKonsern=false",
+                retrieved_at=live.get("retrieved_at"), content_sha256=live.get("content_sha256"),
+            )
             continue
         result = _fetch_history(url) if module == "financial_history" and fetcher is fetch_json else fetcher(url)
         metrics.append(result)

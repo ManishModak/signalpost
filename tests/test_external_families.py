@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import json
+import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -294,6 +295,30 @@ def test_reviews_from_fagfolkguiden_mock() -> None:
         assert rec["value"]["score"] == 24
         assert rec["value"]["scale"] == 100
         assert len(rec["content_sha256"]) == 64
+
+
+def test_fagfolkguiden_timeout_is_retried_once_and_only_final_answers_are_cached(tmp_path) -> None:
+    profile = {"organisation_number": "988814415", "name": "TAKSTFORUM VEST AS"}
+    page = MagicMock(status=200)
+    page.read.return_value = b"<h1>TAKSTFORUM VEST AS</h1><p>Org.nr: 988 814 415</p><p>Totalscore 24 / 100</p>"
+    ok = MagicMock()
+    ok.__enter__.return_value = page
+    timeout = urllib.error.URLError(TimeoutError("timed out"))
+    missing = urllib.error.HTTPError("https://www.fagfolkguiden.no", 404, "Not Found", {}, None)
+
+    with patch("urllib.request.urlopen", side_effect=[timeout, ok]):
+        rec, metrics = fetch_company_reviews(profile, None, tmp_path / "a")
+    assert rec["status"] == "available" and metrics["requests"] == 2
+    assert (tmp_path / "a" / "988814415.html").read_bytes() == page.read.return_value
+
+    with patch("urllib.request.urlopen", side_effect=[missing]) as urlopen:
+        rec, _ = fetch_company_reviews(profile, None, tmp_path / "b")
+    assert rec["status"] == "not_found" and urlopen.call_count == 1
+    assert (tmp_path / "b" / "988814415.html").read_bytes() == b""
+
+    with patch("urllib.request.urlopen", side_effect=[timeout, timeout]):
+        rec, _ = fetch_company_reviews(profile, None, tmp_path / "c")
+    assert rec["status"] == "not_found" and not (tmp_path / "c" / "988814415.html").exists()
 
 
 def test_reviews_fagfolkguiden_identity_mismatch_rejected() -> None:

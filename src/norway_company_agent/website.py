@@ -48,6 +48,11 @@ LEADER_PATH_TERMS = ("team", "ledelse", "management", "people", "ansatte")
 ABOUT_PATH_PATTERN = re.compile(r"(?i)^/om-[a-z0-9][^/]*/?$")
 
 
+# Homepages above this are blocked. Some small shops inline megabytes of scripts and images, so the
+# footer with the organisation number can sit past 2 MB; subpages stay capped at 1 MB.
+HOMEPAGE_MAX_BYTES = 5_000_000
+
+
 def assert_public_url(url: str) -> None:
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower().rstrip(".")
@@ -83,7 +88,58 @@ def normalize_homepage(value: str | None) -> str | None:
     parsed = urllib.parse.urlparse(value)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return None
-    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path or "/", "", "", ""))
+    # Hostnames are case-insensitive but some servers route on the literal Host header, so the
+    # registry's "Www.Example.no" must be sent as "www.example.no".
+    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc.lower(), parsed.path or "/", "", "", ""))
+
+
+# Organisation-number-like strings (999 614 973, 999.614.973, NO999614973MVA).
+ORG_NUMBER_PATTERN = re.compile(r"(?<!\d)[89]\d{2}[\s\u00a0.\-]?\d{3}[\s\u00a0.\-]?\d{3}(?!\d)")
+# A label just before the number (or MVA after it) marks it as an organisation number, not a phone number.
+ORG_NUMBER_LABEL = re.compile(r"(?i)(\borg\.?\s*n|\borganisasjonsn|\bforetaks|\bvat\b|\bmva\b|\bbusiness\s*id|(?-i:\bNO)\s?$)")
+# Register and badge links that carry the organisation number they describe: the Brønnøysund
+# registers, DiBK's central approval badge (sgregister.dibk.no/enterprises/<org>) and Norsk Tipping's
+# Grasrotandelen widget (norsk-tipping.no/grasrotandelen/.../<org>).
+ORG_NUMBER_LINK = re.compile(r"(?i)^https?://(?:[\w-]+\.)*(?:brreg\.no|sgregister\.dibk\.no|norsk-tipping\.no/grasrotandelen)/\S*?(?<!\d)([89]\d{8})(?!\d)")
+# Below this many words the main-text extractor has missed the page (often a contact page whose
+# address block it drops as boilerplate), so the page's visible text is used instead.
+MIN_MAIN_TEXT_WORDS = 25
+
+
+def _org_number_snippets(soup: BeautifulSoup, limit: int = 8) -> str:
+    """Every labelled organisation number on a page, as "Org.nr <number>" snippets.
+
+    Main-text extraction drops boilerplate and the identity selectors only cover footers and contact
+    blocks, so a number in a badge or side panel was invisible to the gate. Appended to the identity
+    text, these snippets count both as proof (own number) and as a competing organisation, so only
+    labelled numbers ("Org nr", "Organisasjonsnummer", "MVA") and register links (ORG_NUMBER_LINK)
+    qualify, and no surrounding text is kept: a foreign phone number has the same shape.
+    """
+    text = " ".join(soup.get_text(" ", strip=True).split())
+    snippets: list[str] = []
+    for match in ORG_NUMBER_PATTERN.finditer(text):
+        before, after = text[max(0, match.start() - 30): match.start()], text[match.end(): match.end() + 5]
+        if not (ORG_NUMBER_LABEL.search(before) or after.strip().upper().startswith("MVA")):
+            continue
+        snippet = f"Org.nr {match.group(0)}"
+        if snippet not in snippets:
+            snippets.append(snippet)
+        if len(snippets) >= limit:
+            return " ".join(snippets)
+    for tag in soup.select("a[href], iframe[src]"):
+        link = ORG_NUMBER_LINK.match(str(tag.get("href") or tag.get("src") or "").strip())
+        snippet = f"Org.nr {link.group(1)}" if link else None
+        if snippet and snippet not in snippets:
+            snippets.append(snippet)
+        if len(snippets) >= limit:
+            break
+    return " ".join(snippets)
+
+
+def _main_text(html: str, url: str, soup: BeautifulSoup) -> str:
+    """The page's main text, or its whole visible text when the extractor finds almost nothing."""
+    text = trafilatura.extract(html, url=url, include_links=False, include_tables=False, favor_precision=True) or ""
+    return text if len(text.split()) >= MIN_MAIN_TEXT_WORDS else soup.get_text(" ", strip=True)
 
 
 def _registered_domain(url: str) -> str:
@@ -289,7 +345,7 @@ def _fetch_secondary_page(url: str, *, homepage_domain: str, timeout: float, max
                 return None, [], 2, len(raw), elapsed, "redirected outside registered domain"
         page_html = _decode_html(raw, response.headers.get("content-type", ""))
         page_soup = BeautifulSoup(page_html, "lxml")
-        page_text = trafilatura.extract(page_html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or page_soup.get_text(" ", strip=True)
+        page_text = _main_text(page_html, final_url, page_soup)
 
 
         identity_nodes = page_soup.select(
@@ -297,7 +353,7 @@ def _fetch_secondary_page(url: str, *, homepage_domain: str, timeout: float, max
             '[itemprop="telephone"], [itemprop="email"], [class*="footer"], [id*="footer"], [class*="contact"], [id*="contact"]'
         )
         identity_text = " ".join(node.get_text(" ", strip=True) for node in identity_nodes)
-        identity_text = " ".join(identity_text.split())[:3000]
+        identity_text = f'{" ".join(identity_text.split())[:3000]} {_org_number_snippets(page_soup)}'.strip()
         json_ld_items: list[dict[str, Any]] = []
         for script_tag in page_soup.find_all("script", attrs={"type": "application/ld+json"}):
             try:
@@ -366,16 +422,20 @@ def crawl_pages(value: dict[str, Any], links: list[str], *, timeout: float, max_
     """Fetch same-domain subpages into a website value, appending pages, social links and errors."""
     metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
     for page_url in links:
-        page, page_social, page_requests, page_bytes, page_elapsed, page_error = _fetch_secondary_page(
-            page_url,
-            homepage_domain=value["registered_domain"],
-            timeout=timeout,
-            max_bytes=min(max_bytes, 1_000_000),
-        )
-        metrics["requests"] += page_requests
-        metrics["bytes"] += page_bytes
-        if page_elapsed:
-            metrics["latencies_ms"].append(page_elapsed)
+        # The homepage already answered, so a timed-out subpage is a slow server: one retry.
+        for attempt in range(2):
+            page, page_social, page_requests, page_bytes, page_elapsed, page_error = _fetch_secondary_page(
+                page_url,
+                homepage_domain=value["registered_domain"],
+                timeout=timeout,
+                max_bytes=min(max_bytes, 1_000_000),
+            )
+            metrics["requests"] += page_requests
+            metrics["bytes"] += page_bytes
+            if page_elapsed:
+                metrics["latencies_ms"].append(page_elapsed)
+            if page or "timed out" not in str(page_error):
+                break
         if page:
             value["pages"].append(page)
             value["social_links"].extend(page_social)
@@ -389,7 +449,7 @@ def fetch_website(
     url: str | None,
     *,
     timeout: float = 15.0,
-    max_bytes: int = 2_000_000,
+    max_bytes: int = HOMEPAGE_MAX_BYTES,
     source_type: str = "registry_declared_website",
     max_pages: int = 8,
     _is_fallback: bool = False,
@@ -427,7 +487,7 @@ def fetch_website(
 
         soup = BeautifulSoup(html, "lxml")
         structured = extruct.extract(html, base_url=final_url, syntaxes=["json-ld", "microdata", "opengraph"])
-        text = trafilatura.extract(html, url=final_url, include_links=False, include_tables=False, favor_precision=True) or soup.get_text(" ", strip=True)
+        text = _main_text(html, final_url, soup)
 
 
         title = soup.title.get_text(" ", strip=True) if soup.title else ""
@@ -438,7 +498,7 @@ def fetch_website(
             '[itemprop="telephone"], [itemprop="email"], [class*="footer"], [id*="footer"], [class*="contact"], [id*="contact"]'
         )
         identity_text = " ".join(node.get_text(" ", strip=True) for node in identity_nodes)
-        identity_text = " ".join(identity_text.split())[:3000]
+        identity_text = f'{" ".join(identity_text.split())[:3000]} {_org_number_snippets(soup)}'.strip()
         json_ld_items: list[dict[str, Any]] = []
         for script_tag in soup.find_all("script", attrs={"type": "application/ld+json"}):
             try:
@@ -510,6 +570,30 @@ def fetch_website(
 
 
 
+# Failures that say the www. host itself is missing or misconfigured (no DNS record, or a TLS
+# certificate or SNI setup that only covers the bare domain), so the bare domain deserves one try.
+WWW_HOST_FAILURES = ("did not resolve", "hostname mismatch", "unrecognized_name", "alert_internal_error", "handshake_failure")
+
+
+def _www_host_failed(url: str, record: dict[str, Any]) -> bool:
+    """True when a www. candidate failed in a way the bare domain might not (see WWW_HOST_FAILURES)."""
+    note = str(record.get("note") or "").lower()
+    return "://www." in url and record.get("status") != "available" and any(marker in note for marker in WWW_HOST_FAILURES)
+
+
+def _timeout_worth_retrying(record: dict[str, Any], source: str) -> bool:
+    """True for a homepage timeout that one retry may fix.
+
+    A read timeout means the server answered the connection, so the site is alive but slow. A connect
+    timeout on a guessed name is usually a dead host and is not retried; on a registry-linked
+    candidate (registry homepage or e-mail domain) it is, since the registry vouches the site exists.
+    """
+    note = str(record.get("note") or "").lower()
+    if record.get("status") == "available" or "timed out" not in note:
+        return False
+    return "read operation timed out" in note or source in {"registry_website", "registry_email_domain"}
+
+
 # Subpages crawled before the identity gate; the rest are crawled only for candidates that pass.
 IDENTITY_PAGES = 3
 
@@ -537,7 +621,7 @@ def fetch_company_website(
     profile: dict[str, Any],
     *,
     timeout: float = 4.5,
-    max_bytes: int = 2_000_000,
+    max_bytes: int = HOMEPAGE_MAX_BYTES,
     max_candidates: int = 8,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
 
@@ -584,6 +668,13 @@ def fetch_company_website(
 
         record, metrics = fetch_website(candidate_url, timeout=timeout, max_bytes=max_bytes, source_type=truthful_source, max_pages=IDENTITY_PAGES)
         _add_metrics(total_metrics, metrics)
+        if _www_host_failed(candidate_url, record):
+            candidate_url = candidate_url.replace("://www.", "://", 1)
+            record, metrics = fetch_website(candidate_url, timeout=timeout, max_bytes=max_bytes, source_type=truthful_source, max_pages=IDENTITY_PAGES)
+            _add_metrics(total_metrics, metrics)
+        if _timeout_worth_retrying(record, source_tag):
+            record, metrics = fetch_website(candidate_url, timeout=timeout, max_bytes=max_bytes, source_type=truthful_source, max_pages=IDENTITY_PAGES)
+            _add_metrics(total_metrics, metrics)
 
         if record.get("status") == "available":
             record["candidate_source"] = source_tag

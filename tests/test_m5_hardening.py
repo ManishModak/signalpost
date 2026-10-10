@@ -9,6 +9,8 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+# Real registry rows for the two checkpoint-test companies; dev companies are absent and get bare profiles.
+MINI_BULK = ROOT / "tests" / "fixtures" / "brreg-mini.csv.gz"
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
@@ -114,7 +116,7 @@ class TestMilestone5Hardening(unittest.TestCase):
         out_dir = Path("out/test-eval-deadline")
         report = run_eval(
             set_name="dev",
-            bulk_path="brreg-enheter.csv",
+            bulk_path=str(MINI_BULK),
             output_dir=str(out_dir),
             workers=2,
             deadline_seconds=0.0001,
@@ -156,7 +158,7 @@ class TestMilestone5Hardening(unittest.TestCase):
         out_dir = Path("out/test-checkpoint")
         report1 = run_eval(
             set_name=str(tmp_set),
-            bulk_path="brreg-enheter.csv",
+            bulk_path=str(MINI_BULK),
             output_dir=str(out_dir),
             workers=2,
             checkpoint_file=str(checkpoint_file),
@@ -169,7 +171,7 @@ class TestMilestone5Hardening(unittest.TestCase):
         # Re-run with resume
         report2 = run_eval(
             set_name=str(tmp_set),
-            bulk_path="brreg-enheter.csv",
+            bulk_path=str(MINI_BULK),
             output_dir=str(out_dir),
             workers=2,
             checkpoint_file=str(checkpoint_file),

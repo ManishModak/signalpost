@@ -265,3 +265,94 @@ def test_slugs_cover_initials_places_and_com() -> None:
     assert "https://www.st-olav.no" in generate_slug_candidates("SAMEIET ST OLAV")
     slugs = generate_slug_candidates("TAKSTOLFABRIKKEN AS")
     assert slugs.index("https://www.takstolfabrikken.no") < slugs.index("https://www.takstolfabrikken.com")
+
+
+def test_org_number_outside_footer_reaches_the_identity_text() -> None:
+    from bs4 import BeautifulSoup
+
+    from norway_company_agent import website
+
+    html = (
+        "<html><head><script>var pixel = 912345678;</script></head><body>"
+        "<main><p>Welcome</p></main><div class='badges'><h4>Org nr 999 614 973</h4></div>"
+        "<p>Warsaw office + 48 882781102</p><p>NO988943037MVA</p></body></html>"
+    )
+    snippets = website._org_number_snippets(BeautifulSoup(html, "lxml"))
+    assert "999 614 973" in snippets
+    assert "Org.nr 988943037" in snippets
+    assert "912345678" not in snippets  # script content
+    assert "882781102" not in snippets  # phone number with the same shape
+
+
+def test_register_badge_links_carry_the_org_number_but_other_links_do_not() -> None:
+    from bs4 import BeautifulSoup
+
+    from norway_company_agent import website
+
+    html = (
+        "<a href='https://sgregister.dibk.no/enterprises/932865211'><img alt='Sentral godkjenning'></a>"
+        "<iframe src='https://www.norsk-tipping.no/grasrotandelen/statistikk/iframe/934429605'></iframe>"
+        "<a href='https://shop.example.no/products/912345678'>Produkt</a>"
+    )
+    snippets = website._org_number_snippets(BeautifulSoup(html, "lxml"))
+    assert snippets == "Org.nr 932865211 Org.nr 934429605"
+
+
+def test_registry_homepage_host_is_lowercased() -> None:
+    from norway_company_agent import website
+
+    assert website.normalize_homepage("Www.Focustrafikkskole.no") == "https://www.focustrafikkskole.no/"
+
+
+def test_contact_page_the_extractor_misses_falls_back_to_visible_text() -> None:
+    from bs4 import BeautifulSoup
+
+    from norway_company_agent import website
+
+    html = (
+        "<html><body><nav>Hjem Om Kontakt</nav><main><p>Ta kontakt for et tilbud!</p></main>"
+        "<div>Neergård Regnskap Strandgaten 9 5013 Bergen</div></body></html>"
+    )
+    assert "Strandgaten 9 5013 Bergen" in website._main_text(html, "https://example.no/kontakt", BeautifulSoup(html, "lxml"))
+
+
+def test_failed_www_host_falls_back_to_the_bare_domain_once(monkeypatch) -> None:
+    from norway_company_agent import discovery, website
+
+    calls: list[str] = []
+
+    def fake_fetch_website(url: str, **kwargs):
+        calls.append(url)
+        if "://www." in url:
+            return {"field": "website", "status": "blocked", "note": "Hostname did not resolve"}, {"requests": 0, "bytes": 0, "latencies_ms": []}
+        return {"field": "website", "status": "source_error", "note": "HTTP 500"}, {"requests": 1, "bytes": 0, "latencies_ms": []}
+
+    monkeypatch.setattr(discovery, "generate_website_candidates", lambda profile, max_candidates: [{"url": "https://www.example.no/", "source": "name_slug"}])
+    monkeypatch.setattr(website, "fetch_website", fake_fetch_website)
+
+    record, _ = website.fetch_company_website({"organisation_number": "123456789", "name": "Example AS", "evidence": {}})
+
+    assert calls == ["https://www.example.no/", "https://example.no/"]
+    assert record["attempts"][0]["url"] == "https://example.no/"
+
+
+def test_read_timeout_is_retried_once_but_a_dead_guessed_host_is_not(monkeypatch) -> None:
+    from norway_company_agent import discovery, website
+
+    calls: list[str] = []
+    notes = {
+        "https://slow.no/": "TimeoutError: The read operation timed out",
+        "https://dead.no/": "URLError: timed out",
+    }
+
+    def fake_fetch_website(url: str, **kwargs):
+        calls.append(url)
+        return {"field": "website", "status": "source_error", "note": notes[url]}, {"requests": 1, "bytes": 0, "latencies_ms": []}
+
+    candidates = [{"url": "https://slow.no/", "source": "name_slug"}, {"url": "https://dead.no/", "source": "name_slug"}]
+    monkeypatch.setattr(discovery, "generate_website_candidates", lambda profile, max_candidates: candidates)
+    monkeypatch.setattr(website, "fetch_website", fake_fetch_website)
+
+    website.fetch_company_website({"organisation_number": "123456789", "name": "Example AS", "evidence": {}})
+
+    assert calls == ["https://slow.no/", "https://slow.no/", "https://dead.no/"]

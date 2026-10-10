@@ -12,6 +12,7 @@ import json
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,13 @@ from .evidence import evidence, utc_now
 from .http import polite_domain_delay
 
 UA = "SignalpostResearchPOC/1.0 (https://builderr.ai; bounded qualification run)"
+
+
+def _transient(exc: Exception) -> bool:
+    """True for a directory fetch failure one retry may fix: a timeout, throttling (429) or a server error."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    return isinstance(getattr(exc, "reason", exc), TimeoutError) or "timed out" in str(exc)
 
 
 def _slug(value: object) -> str:
@@ -157,31 +165,25 @@ def fetch_company_reviews(
     if cache_path and cache_path.exists():
         raw = cache_path.read_bytes()
     else:
-        started = time.monotonic()
-        try:
-            polite_domain_delay("www.fagfolkguiden.no", min_interval=0.5)
-            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                if response.status == 200:
-                    raw = response.read(2_000_000)
-                    elapsed = int((time.monotonic() - started) * 1000)
-                    metrics["requests"] += 1
-                    metrics["bytes"] += len(raw)
-                    metrics["latencies_ms"].append(elapsed)
-                    if cache_path:
-                        cache_path.parent.mkdir(parents=True, exist_ok=True)
-                        cache_path.write_bytes(raw)
-                else:
-                    if cache_path:
-                        cache_path.parent.mkdir(parents=True, exist_ok=True)
-                        cache_path.write_bytes(b"")
-        except Exception as exc:
-            elapsed = int((time.monotonic() - started) * 1000)
+        # One retry for a transient failure; a 404 (company not listed) is final. Only final answers
+        # are cached, so a resumed run tries a transient failure again instead of reading it as absent.
+        for attempt in range(2):
+            started = time.monotonic()
+            try:
+                polite_domain_delay("www.fagfolkguiden.no", min_interval=0.5)
+                req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html"})
+                with urllib.request.urlopen(req, timeout=timeout) as response:
+                    raw = response.read(2_000_000) if response.status == 200 else b""
+                metrics["bytes"] += len(raw)
+            except Exception as exc:
+                raw = None if _transient(exc) else b""
             metrics["requests"] += 1
-            metrics["latencies_ms"].append(elapsed)
-            if cache_path:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                cache_path.write_bytes(b"")
+            metrics["latencies_ms"].append(int((time.monotonic() - started) * 1000))
+            if raw is not None:
+                break
+        if cache_path and raw is not None:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_bytes(raw)
 
     if raw and len(raw) > 0:
         soup = BeautifulSoup(raw, "html.parser")

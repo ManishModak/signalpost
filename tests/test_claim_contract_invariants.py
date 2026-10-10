@@ -315,3 +315,38 @@ def test_owned_profiles_claim_emitted_from_verified_website() -> None:
     assert c["availability"] == "available"
     assert len(c["value"]) == 2
     assert c["value"][0]["platform"] == "facebook"
+
+
+def test_evidence_spans_never_invent_a_legal_form_or_vouch_for_a_rejected_site() -> None:
+    """Spans state only registry facts, and a rejected website candidate is reported as rejected."""
+    prof = _make_dummy_profile(name="GLOMMA BORETTSLAG", emp_count=None)
+    prof["evidence"]["registry_live"]["value"] = {"name": "GLOMMA BORETTSLAG", "legal_form": "BRL", "employees": None}
+    prof["evidence"]["website"] = {
+        "status": "not_found",
+        "source_url": "https://www.glomma.no/",
+        "note": "Reverse proof rejected candidate: identity_gate_rejected: rejected_competing_org",
+    }
+    env = terminal_envelope(
+        prof,
+        run_id="run-1",
+        modules=["registry_live", "website"],
+        started_at="2026-10-03T10:00:00Z",
+        completed_at="2026-10-03T10:00:01Z",
+    )
+
+    spans = {ev["id"]: ev["claim_span"] for ev in env["evidence"]}
+    assert spans["ev-registry_live"] == "Org.nr 988814415: GLOMMA BORETTSLAG, BRL, ansatte: ikke oppgitt"
+    assert spans["ev-website"].startswith("Reverse proof rejected candidate")
+
+
+def test_failed_module_span_reports_the_failure_not_empty_facts() -> None:
+    prof = _make_dummy_profile()
+    prof["evidence"]["roles"] = {"status": "source_error", "source_url": "https://data.brreg.no/x", "note": "HTTP 500"}
+    env = terminal_envelope(
+        prof,
+        run_id="run-1",
+        modules=["roles"],
+        started_at="2026-10-03T10:00:00Z",
+        completed_at="2026-10-03T10:00:01Z",
+    )
+    assert {ev["id"]: ev["claim_span"] for ev in env["evidence"]}["ev-roles"] == "HTTP 500"

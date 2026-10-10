@@ -12,3 +12,4 @@ submission/cache/
 *.checkpoint.jsonl
 submission/smoke-100/dev-*
 submission/smoke-100/profiles.jsonl
+!tests/fixtures/brreg-mini.csv.gz

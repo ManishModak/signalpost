@@ -3,7 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import sys
+import time
 from typing import Any, Iterable
+import urllib.request
 
 from .evidence import evidence, utc_now
 from .official import accounting_obligation_assessment
@@ -68,52 +71,155 @@ def read_organisation_numbers(path: str | Path) -> list[str]:
     return [record["organisation_number"] for record in read_organisation_inputs(path)]
 
 
+BULK_URL = "https://data.brreg.no/enhetsregisteret/api/enheter/lastned/csv"
+# A slow or dropped bulk download must not cost the run: past this the runner uses the live register.
+BULK_DOWNLOAD_SECONDS = 300.0
+
+
+def download_bulk(path: Path, *, limit_s: float = BULK_DOWNLOAD_SECONDS) -> bool:
+    """Download the Brønnøysund bulk file to `path` through a .part file. Returns False on any failure."""
+    part = path.with_name(path.name + ".part")
+    start = time.monotonic()
+    try:
+        with urllib.request.urlopen(BULK_URL, timeout=60) as response, part.open("wb") as handle:
+            expected = int(response.headers.get("Content-Length") or 0)
+            written = 0
+            while chunk := response.read(1 << 20):
+                handle.write(chunk)
+                written += len(chunk)
+                if time.monotonic() - start > limit_s:
+                    raise TimeoutError(f"still downloading after {limit_s:.0f}s")
+        if expected and written != expected:
+            raise OSError(f"truncated: {written} of {expected} bytes")
+        part.replace(path)
+        return True
+    except Exception as exc:
+        print(f"Bulk registry download failed ({type(exc).__name__}: {exc}); identity comes from the live register.", file=sys.stderr)
+        part.unlink(missing_ok=True)
+        return False
+
+
+def _bare_profile(org: str, snapshot_sha256: str, retrieved_at: str) -> dict[str, Any]:
+    """Profile for an org the bulk file lacks; `fill_identity_from_live` completes it from the live register."""
+    profile: dict[str, Any] = {
+        "organisation_number": org,
+        "name": "",
+        "legal_form": "",
+        "employees": None,
+        "bankrupt": False,
+        "liquidating": False,
+        "municipality": "",
+        "municipality_number": "",
+        "industry_code": "",
+        "industry_label": "",
+        "website": "",
+        "latest_submitted_accounts": "",
+    }
+    profile["evidence"] = {
+        "registry": evidence(
+            "registry",
+            "not_found",
+            "official_registry_bulk",
+            BULK_URL,
+            note="Absent from the bulk registry snapshot; identity taken from the live register",
+            retrieved_at=retrieved_at,
+            content_sha256=snapshot_sha256,
+            source_row_key=org,
+        ),
+        "accounting_obligation": accounting_obligation_assessment(profile),
+    }
+    return profile
+
+
 def profiles_from_bulk(path: str | Path, organisation_numbers: Iterable[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """One registry profile per requested org, in input order, from the Brønnøysund bulk file.
+
+    Downloads the file when the default `brreg-enheter.csv` is missing. Never raises for registry gaps:
+    an org absent from the file (deleted after the universe froze), a failed download or an unreadable
+    file gives a bare profile that `fill_identity_from_live` completes once registry_live is fetched.
+    """
     p = Path(path)
-    if not p.exists() and ("brreg-enheter" in p.name or "enheter" in p.name):
-        import urllib.request
-        url = "https://data.brreg.no/enhetsregisteret/api/enheter/lastned/csv"
-        print(f"Bulk registry snapshot not found at {p}. Downloading official snapshot from {url}...")
-        urllib.request.urlretrieve(url, p)
-        print(f"Downloaded snapshot ({p.stat().st_size / 1_000_000:.1f} MB) to {p}")
+    if not p.exists() and "enheter" in p.name:
+        print(f"Bulk registry snapshot not found at {p}. Downloading official snapshot from {BULK_URL}...")
+        if download_bulk(p):
+            print(f"Downloaded snapshot ({p.stat().st_size / 1_000_000:.1f} MB) to {p}")
     requested = list(organisation_numbers)
     wanted = set(requested)
-    snapshot_sha256 = hashlib.sha256(p.read_bytes()).hexdigest()
+    snapshot_sha256 = ""
     retrieved_at = utc_now()
     found: dict[str, dict[str, Any]] = {}
     scanned = 0
-    for profile in iter_bulk(p):
-
-        scanned += 1
-        org = profile["organisation_number"]
-        if org not in wanted:
-            continue
-        raw = profile.pop("raw", {})
-        profile["evidence"] = {
-            "registry": evidence(
-                "registry",
-                "available",
-                "official_registry_bulk",
-                "https://data.brreg.no/enhetsregisteret/api/enheter/lastned/csv",
-                value=raw,
-                retrieved_at=retrieved_at,
-                content_sha256=snapshot_sha256,
-                source_row_key=org,
-            ),
-            "accounting_obligation": accounting_obligation_assessment(profile),
-        }
-        found[org] = profile
-        if len(found) == len(wanted):
-            break
+    if p.exists():
+        try:
+            snapshot_sha256 = hashlib.sha256(p.read_bytes()).hexdigest()
+            for profile in iter_bulk(p):
+                scanned += 1
+                org = profile["organisation_number"]
+                if org not in wanted:
+                    continue
+                raw = profile.pop("raw", {})
+                profile["evidence"] = {
+                    "registry": evidence(
+                        "registry",
+                        "available",
+                        "official_registry_bulk",
+                        BULK_URL,
+                        value=raw,
+                        retrieved_at=retrieved_at,
+                        content_sha256=snapshot_sha256,
+                        source_row_key=org,
+                    ),
+                    "accounting_obligation": accounting_obligation_assessment(profile),
+                }
+                found[org] = profile
+                if len(found) == len(wanted):
+                    break
+        except Exception as exc:  # truncated or unreadable file: keep the rows read so far
+            print(f"Bulk registry file {p} unreadable after {scanned} rows ({type(exc).__name__}: {exc}).", file=sys.stderr)
+    else:
+        print(f"Bulk registry file {p} not available; identity comes from the live register.", file=sys.stderr)
     missing = [org for org in requested if org not in found]
     if missing:
-        raise ValueError(f"Organisation numbers absent from registry snapshot: {missing[:10]}")
+        print(f"{len(missing)} organisation number(s) absent from the bulk registry, using the live register: {missing[:10]}", file=sys.stderr)
+    for org in missing:
+        found[org] = _bare_profile(org, snapshot_sha256, retrieved_at)
     return [found[org] for org in requested], {
         "registry_snapshot_sha256": snapshot_sha256,
         "registry_rows_scanned": scanned,
         "requested": len(requested),
-        "selected": len(found),
+        "selected": len(requested) - len(missing),
+        "absent_from_bulk": missing,
     }
+
+
+def fill_identity_from_live(profile: dict[str, Any]) -> dict[str, Any]:
+    """Complete a bare profile from its registry_live record. No-op when the bulk row supplied the identity.
+
+    Call after the official modules are fetched and before website discovery, which needs the name.
+    """
+    live = (profile.get("evidence", {}).get("registry_live") or {}).get("value") or {}
+    if profile.get("name") or not live.get("name"):
+        return profile
+    address = live.get("business_address") or live.get("postal_address") or {}
+    industry = live.get("industry") or {}
+    profile.update({
+        "name": live.get("name") or "",
+        "legal_form": live.get("legal_form") or "",
+        "employees": live.get("employees"),
+        "bankrupt": bool(live.get("bankrupt")),
+        "liquidating": bool(live.get("liquidating")),
+        "municipality": address.get("kommune") or "",
+        "municipality_number": address.get("kommunenummer") or "",
+        "industry_code": industry.get("kode") or "",
+        "industry_label": industry.get("beskrivelse") or "",
+        "website": live.get("website") or "",
+        "latest_submitted_accounts": str(live.get("latest_submitted_accounts") or ""),
+    })
+    profile["evidence"]["accounting_obligation"] = accounting_obligation_assessment(profile)
+    registry = profile["evidence"].get("registry")
+    if live.get("deleted_on") and registry:
+        registry["note"] = f"{registry.get('note') or ''} (deleted from the register on {live['deleted_on']})".strip()
+    return profile
 
 
 def evidence_terminal_state(record: dict[str, Any] | None) -> str:
@@ -207,7 +313,11 @@ def terminal_envelope(
         if isinstance(mod_rec, dict):
             # Compute genuine supporting span
             span = ""
-            if mod_name == "website":
+            if mod_rec.get("status") != "available":
+                # Only an available record has facts to quote. Otherwise say why there are none, so a
+                # rejected website candidate or a failed roles call is never presented as a finding.
+                span = str(mod_rec.get("note") or mod_rec.get("status") or "not available")
+            elif mod_name == "website":
                 web_val = mod_rec.get("value") or {}
                 span = (
                     web_val.get("identity_assessment", {}).get("proof_span")
@@ -219,9 +329,14 @@ def terminal_envelope(
                 reg_v = mod_rec.get("value") or {}
                 org_nr = profile.get("organisation_number", "")
                 org_nm = reg_v.get("navn") or reg_v.get("name") or profile.get("name", "")
-                form = reg_v.get("organisasjonsform", {}).get("kode") if isinstance(reg_v.get("organisasjonsform"), dict) else reg_v.get("org_form", "AS")
-                emp = reg_v.get("antallAnsatte") if "antallAnsatte" in reg_v else reg_v.get("employees", 0)
-                span = f"Org.nr {org_nr}: {org_nm}, {form}, ansatte: {emp}"
+                # Bulk rows carry flat CSV keys, live records the normalized ones; never default a form or a count.
+                form = (
+                    (reg_v.get("organisasjonsform") or {}).get("kode") if isinstance(reg_v.get("organisasjonsform"), dict)
+                    else reg_v.get("organisasjonsform.kode") or reg_v.get("legal_form") or profile.get("legal_form")
+                )
+                emp = reg_v.get("antallAnsatte") if "antallAnsatte" in reg_v else reg_v.get("employees")
+                emp_text = f"ansatte: {emp}" if emp not in (None, "") else "ansatte: ikke oppgitt"
+                span = f"Org.nr {org_nr}: {', '.join(part for part in (org_nm, form) if part)}, {emp_text}"
             elif mod_name == "financials":
                 fin_v = mod_rec.get("value") or {}
                 yr = fin_v.get("year") or (fin_v.get("period") or {}).get("tilDato", "")[:4] or "Siste"

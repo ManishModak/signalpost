@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
 from norway_company_agent.batch import (
+    fill_identity_from_live,
     mark_budget_exhausted,
     profile_complete_for_modules,
     profiles_from_bulk,
@@ -108,6 +109,7 @@ def run_eval(
     def enrich(profile: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         records, metrics = fetch_official_modules(profile["organisation_number"], fetch_modules)
         profile["evidence"].update(records)
+        fill_identity_from_live(profile)
 
         website_metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
         jobs_metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}

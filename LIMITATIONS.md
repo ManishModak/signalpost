@@ -9,7 +9,7 @@ Signalpost strictly abides by Section 6 of the Builderr competition rules and th
 - **No Unofficial Client Wrappers:** The codebase contains zero unofficial scrapers, headless browser hacks, or reverse-engineered API clients for prohibited platforms.
 - **Owned Footprint Outbound Pointers:** Social media links (e.g. `https://linkedin.com/company/...`, `https://facebook.com/...`) are harvested exclusively as declared outbound links from the company's verified homepage HTML, strictly formatted as owned entity pointers without making any outbound requests to the social platforms.
 - **Directory Restrictions:** `proff.no`, `purehelp.no`, `1881.no`, `gulesider.no`, and property portals (`styrerommet.no`, `obos.no`, etc.) are explicitly blacklisted in `BLOCKED_DISCOVERY_HOSTS` to respect publisher terms of service.
-- **Robots.txt & Rate Limiting:** All outbound web requests respect `robots.txt` disallow rules, carry an identifying user agent (`builderr-signalpost-poc/0.1 (+https://builderr.ai)`), and pace concurrent requests with a minimum 50ms per-domain delay (200ms for the Brønnøysund registry, 500ms for fagfolkguiden). On HTTP 429/503 from a registry API, the client honours `Retry-After` (capped at 30s) and widens that host's delay (up to 5s), easing it back after successful calls.
+- **Robots.txt & Rate Limiting:** All outbound web requests respect `robots.txt` disallow rules, carry an identifying user agent (`builderr-signalpost-poc/0.1 (+https://builderr.ai)`), and pace concurrent requests with a minimum 50ms per-domain delay (200ms for the Brønnøysund registry, 500ms for fagfolkguiden). On HTTP 429/503 from a registry API, the client honours `Retry-After` (capped at 30s) and widens that host's delay (up to 5s), easing it back after successful calls. A fagfolkguiden page that times out, is throttled (429) or fails with a server error gets one retry; a 404 means the company isn't listed.
 
 ---
 
@@ -33,13 +33,11 @@ All outbound URLs discovered from registry records or candidate slug generation 
 
 ## 3. Environment Variables & Secrets Management
 
-The agent requires **zero proprietary keys** to run and score above the qualification bar. All optional third-party integrations read strictly from documented environment variables:
+The submitted run (`signalpost.run`) reads no environment variables and needs no API keys or credentials. Its time and request budgets are CLI flags (`--deadline-seconds`, `--max-requests`).
 
 | Environment Variable | Service / Purpose | Default / Behavior if Unset |
 |:---|:---|:---|
-| `NAV_API_TOKEN` | NAV Public Job Feed (`arbeidsplassen.nav.no`) | Optional. When unset, degrades cleanly to `status="not_found"` without throwing exceptions. |
 | `BRAVE_SEARCH_API_KEY` | Brave Web Search API, read only by the separate `scripts/run_brave_discovery.py` | Not used by `signalpost.run`. The submitted run is credential-free: candidates come from the registry homepage, e-mail domain and legal-name guesses. |
-| `SIGNALPOST_DEADLINE_SECONDS` | Global wall-clock evaluation deadline | Optional. When unset, execution runs until all entities complete. |
 
 Builderr evaluators never need credentials tied to personal developer accounts.
 
