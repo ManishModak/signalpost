@@ -1,5 +1,5 @@
 {
-  "run_id": "run-1791388426",
+  "run_id": "run-1791610312",
   "set": "dev",
   "expected_count": 100,
   "emitted_envelopes": 100,
@@ -19,13 +19,13 @@
     "invalid_contract_availabilities": []
   },
   "operations": {
-    "requests": 1663,
+    "requests": 1608,
     "request_budget": 1900,
-    "total_runtime_s": 597.75,
-    "p50_ms": 2034.0,
-    "p95_ms": 8296.0,
+    "total_runtime_s": 384.63,
+    "p50_ms": 1233.0,
+    "p95_ms": 5099.0,
     "third_party_cost_usd": 0.0,
-    "source": "signalpost.run on eval/dev.jsonl (Oct 7, commit f03402b); scored by eval.run --resume"
+    "source": "signalpost.run on eval/dev.jsonl (Oct 10, commit 8c16538); scored by eval.run --resume"
   },
   "coverage": {
     "total_companies": 100,
@@ -80,7 +80,7 @@
   "ux": {
     "score": 8.0,
     "max": 8.0,
-    "viewer_path": "out/smoke-v9/eval/dev-viewer.html",
+    "viewer_path": "out/smoke-m10/eval/dev-viewer.html",
     "viewer_found": true
   },
   "wrong_company_count": 0,
@@ -126,7 +126,7 @@
         "details": {
           "score": 8.0,
           "max": 8.0,
-          "viewer_path": "out/smoke-v9/eval/dev-viewer.html",
+          "viewer_path": "out/smoke-m10/eval/dev-viewer.html",
           "viewer_found": true
         }
       }
