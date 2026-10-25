@@ -45,47 +45,97 @@ urllib.request.install_opener(urllib.request.build_opener(REQUEST_COUNTER))
 _domain_locks: dict[str, threading.Lock] = {}
 _domain_last_request: dict[str, float] = {}
 _limiter_lock = threading.Lock()
-# Extra spacing a host has asked for (429/503); shared by every thread so they all slow down.
+# Extra spacing a service has asked for (429/503), keyed by `_service(url)`; shared by every thread so they all slow down.
 _host_backoff: dict[str, float] = {}
+# Per-service outage breaker: service -> [consecutive failures, time of the first one, open until (0 = closed)].
+_circuit: dict[str, list[float]] = {}
 
 # The registry publishes no rate limit; 5 requests/second per process is a courtesy pace
 # (3 parallel shard runs stay at 15/s), and 429/503 responses slow it down further.
 REGISTRY_INTERVAL = 0.2
 MAX_HOST_BACKOFF = 5.0
 MAX_RETRY_AFTER = 30.0
+# A service that has failed (503, 5xx, network) 6 times in a row for at least 30 s is down, not busy: skip it
+# for 120 s, then let one probe through. Brreg's accounts API was down for hours on Oct 25 2026 while the
+# entity register stayed up; retrying it cost 4 requests per company and slowed every data.brreg.no call.
+CIRCUIT_FAILURES = 6
+CIRCUIT_MIN_SPAN = 30.0
+CIRCUIT_COOLDOWN = 120.0
 
 
-def polite_domain_delay(host: str, min_interval: float = 0.05) -> None:
-    """Space requests to one host at least `min_interval` apart (or wider while the host is backing us off)."""
+def _service(url: str) -> str:
+    """Host plus first path segment, e.g. data.brreg.no/regnskapsregisteret: the unit that slows down or fails."""
+    parsed = urllib.parse.urlparse(url)
+    return f"{(parsed.hostname or '').lower()}/{parsed.path.strip('/').split('/', 1)[0]}"
+
+
+def _space(key: str, interval: float) -> None:
+    """Start calls sharing `key` at least `interval` seconds apart."""
+    with _limiter_lock:
+        lock = _domain_locks.setdefault(key, threading.Lock())
+    with lock:
+        delay = interval - (time.monotonic() - _domain_last_request.get(key, 0.0))
+        if delay > 0:
+            time.sleep(delay)
+        _domain_last_request[key] = time.monotonic()
+
+
+def polite_domain_delay(host: str, min_interval: float = 0.05, backoff_key: str | None = None) -> None:
+    """Space requests to one host at least `min_interval` apart.
+
+    A host or service (`backoff_key`) that asked us to slow down waits its wider spacing on its own lock first,
+    so a struggling API never holds up the host's other services.
+    """
     host = host.lower().strip()
     if not host:
         return
+    key = backoff_key or host
+    backoff = _host_backoff.get(key, 0.0)
+    if backoff > min_interval:
+        _space("backoff:" + key, backoff)
+    _space(host, min_interval)
+
+
+def _throttled(key: str) -> None:
+    """Widen a service's spacing after a 429/503 (doubling, capped)."""
     with _limiter_lock:
-        if host not in _domain_locks:
-            _domain_locks[host] = threading.Lock()
-        lock = _domain_locks[host]
-    with lock:
+        _host_backoff[key] = min(MAX_HOST_BACKOFF, max(0.5, _host_backoff.get(key, 0.0) * 2))
+
+
+def _recovered(key: str) -> None:
+    """Ease a service's spacing back after a success."""
+    with _limiter_lock:
+        if key in _host_backoff:
+            _host_backoff[key] *= 0.9
+            if _host_backoff[key] < 0.05:
+                del _host_backoff[key]
+
+
+def _circuit_open(service: str) -> bool:
+    """True while the service is skipped; once the cooldown ends, the first caller goes through as the probe."""
+    with _limiter_lock:
+        state = _circuit.get(service)
+        if not state or not state[2]:
+            return False
         now = time.monotonic()
-        last = _domain_last_request.get(host, 0.0)
-        delay = max(min_interval, _host_backoff.get(host, 0.0)) - (now - last)
-        if delay > 0:
-            time.sleep(delay)
-        _domain_last_request[host] = time.monotonic()
+        if now < state[2]:
+            return True
+        state[2] = now + CIRCUIT_COOLDOWN  # hold everyone else until the probe answers
+        return False
 
 
-def _throttled(host: str) -> None:
-    """Widen the host's spacing after a 429/503 (doubling, capped)."""
+def _record_failure(service: str) -> None:
     with _limiter_lock:
-        _host_backoff[host] = min(MAX_HOST_BACKOFF, max(0.5, _host_backoff.get(host, 0.0) * 2))
+        now = time.monotonic()
+        state = _circuit.setdefault(service, [0, now, 0.0])
+        state[0] += 1
+        if state[0] >= CIRCUIT_FAILURES and now - state[1] >= CIRCUIT_MIN_SPAN:
+            state[2] = now + CIRCUIT_COOLDOWN
 
 
-def _recovered(host: str) -> None:
-    """Ease the host's spacing back after a success."""
+def _record_success(service: str) -> None:
     with _limiter_lock:
-        if host in _host_backoff:
-            _host_backoff[host] *= 0.9
-            if _host_backoff[host] < 0.05:
-                del _host_backoff[host]
+        _circuit.pop(service, None)
 
 
 def _retry_wait(exc: urllib.error.HTTPError, attempt: int) -> float:
@@ -115,12 +165,19 @@ def _utc_now() -> str:
 
 
 def fetch_json(url: str, *, timeout: float = 20.0, attempts: int = 4, min_domain_interval: float = REGISTRY_INTERVAL) -> FetchResult:
-    """GET a JSON API with per-host pacing; retries 429/503 (honouring Retry-After), 5xx and network errors."""
+    """GET a JSON API with per-host pacing; retries 429/503 (honouring Retry-After), 5xx and network errors.
+
+    A service that keeps failing is skipped without a request (see CIRCUIT_FAILURES), so an outage of one
+    API costs neither time nor request budget for the rest of the run.
+    """
     last_error = "request failed"
     host = (urllib.parse.urlparse(url).hostname or "").strip()
+    service = _service(url)
     for attempt in range(attempts):
+        if _circuit_open(service):
+            return FetchResult(url, 0, 0, 0, error=f"{last_error if attempt else 'Service unavailable'}; skipped: {service} failed repeatedly", retrieved_at=_utc_now())
         if host:
-            polite_domain_delay(host, min_interval=min_domain_interval)
+            polite_domain_delay(host, min_interval=min_domain_interval, backoff_key=service)
         started = time.monotonic()
         request = urllib.request.Request(
             url,
@@ -130,21 +187,29 @@ def fetch_json(url: str, *, timeout: float = 20.0, attempts: int = 4, min_domain
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 raw = response.read()
                 elapsed = int((time.monotonic() - started) * 1000)
-                _recovered(host)
-                return FetchResult(url, response.status, elapsed, len(raw), json.loads(raw), content_sha256=hashlib.sha256(raw).hexdigest(), retrieved_at=_utc_now())
+                body = json.loads(raw)
+                _recovered(service)
+                _record_success(service)
+                return FetchResult(url, response.status, elapsed, len(raw), body, content_sha256=hashlib.sha256(raw).hexdigest(), retrieved_at=_utc_now())
         except urllib.error.HTTPError as exc:
             elapsed = int((time.monotonic() - started) * 1000)
             raw = exc.read()
             if exc.code in {404, 410}:
+                _record_success(service)  # the service answered
                 return FetchResult(url, exc.code, elapsed, len(raw), error=f"HTTP {exc.code}", content_sha256=hashlib.sha256(raw).hexdigest(), retrieved_at=_utc_now())
             if exc.code in {429, 503}:
-                _throttled(host)
-                last_error = f"HTTP {exc.code} (Rate Limited)"
+                _throttled(service)
+                if exc.code == 503:
+                    _record_failure(service)
+                last_error = f"HTTP {exc.code} ({'Rate Limited' if exc.code == 429 else 'Service Unavailable'})"
                 if attempt + 1 < attempts:
                     time.sleep(_retry_wait(exc, attempt))
                 continue
+            if exc.code >= 500:
+                _record_failure(service)
             last_error = f"HTTP {exc.code}"
         except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            _record_failure(service)
             last_error = type(exc).__name__
         if attempt + 1 < attempts:
             time.sleep(0.4 * (2**attempt) + random.uniform(0, 0.2))

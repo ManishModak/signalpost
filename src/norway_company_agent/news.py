@@ -7,6 +7,7 @@ External scraping of unapproved news aggregators is omitted for policy complianc
 
 from __future__ import annotations
 
+import html
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -23,7 +24,13 @@ NAVIGATION_TITLES = {
     "hjem", "forside", "home", "kontakt", "kontakt oss", "contact", "contact us", "om oss", "om", "about",
     "about us", "tjenester", "services", "produkter", "products", "referanser", "references", "prosjekter",
     "projects", "priser", "prices", "personvern", "privacy", "ansatte", "team", "karriere", "jobb",
+    "personvernerklæring", "personvernerklaering", "privacy policy", "cookies", "informasjonskapsler",
+    "historie", "historia", "vår historie", "medarbeidere", "artikler", "nyheter", "aktuelt", "blogg", "blog", "news",
+    "presse", "press", "press & media", "media", "pressemeldinger",
 }
+# Newspapers, magazines, broadcasters and news agencies (NACE 58.13, 58.14, 60, 63.91): their site
+# articles are editorial content about others, not news about the company itself.
+MEDIA_NACE_PREFIXES = ("58.13", "58.14", "60.", "63.91")
 
 
 TITLE_SEPARATOR = re.compile(r"\s+[-|–—]\s+")
@@ -32,7 +39,7 @@ YEAR_PATTERN = re.compile(r"\b(20\d{2})\b")
 
 def _is_navigation_title(title: str) -> bool:
     """True for standing pages such as "Personvern - Brand" or "Om oss | Brand"."""
-    head = TITLE_SEPARATOR.split(title.strip(), maxsplit=1)[0]
+    head = TITLE_SEPARATOR.split(html.unescape(title).strip(), maxsplit=1)[0]
     return head.casefold().strip() in NAVIGATION_TITLES
 
 
@@ -95,6 +102,16 @@ def fetch_company_news(
     web_val = website_record.get("value") or {}
     pages = web_val.get("pages") or []
     homepage_url = web_val.get("final_url") or website_record.get("source_url") or ""
+
+    if str(profile.get("industry_code") or "").startswith(MEDIA_NACE_PREFIXES):
+        return evidence(
+            "news",
+            "not_found",
+            "company_site_news_activity",
+            homepage_url,
+            note="Media publisher: articles on its site are editorial content, not news about the company",
+            retrieved_at=retrieved,
+        ), metrics
 
     # Check 1: Structured JSON-LD articles across pages
     all_json_ld: list[Any] = list(web_val.get("json_ld") or [])

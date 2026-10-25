@@ -126,12 +126,98 @@ def test_rate_limited_registry_call_honours_retry_after_and_slows_the_host(monke
     monkeypatch.setattr(http.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(http.time, "sleep", sleeps.append)
     monkeypatch.setattr(http, "_host_backoff", {})
+    monkeypatch.setattr(http, "_circuit", {})
 
     result = http.fetch_json("https://data.brreg.no/x")
     assert result.status == 200 and result.body == {"ok": True}
     assert len(calls) == 2
     assert any(3.0 <= wait <= 3.5 for wait in sleeps)
-    assert http._host_backoff["data.brreg.no"] == 0.45  # widened to 0.5 on the 429, eased once on success
+    assert http._host_backoff["data.brreg.no/x"] == 0.45  # widened to 0.5 on the 429, eased once on success
+
+
+def _outage(monkeypatch, http) -> tuple[list[str], list[float]]:
+    """Accounts API answers 503, the entity register 200; a fake clock advances 10 s per sleep call or request."""
+    import email.message
+    import urllib.error
+
+    calls: list[str] = []
+    clock = [1000.0]
+
+    def fake_urlopen(request: Any, timeout: float) -> _FakeResponse:
+        calls.append(request.full_url)
+        clock[0] += 10.0
+        if "/regnskapsregisteret/" in request.full_url:
+            raise urllib.error.HTTPError(request.full_url, 503, "Service Unavailable", email.message.Message(), io.BytesIO(b"<html>Tjenesten er utilgjengelig</html>"))
+        return _FakeResponse(b'{"ok": true}')
+
+    monkeypatch.setattr(http.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(http.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    monkeypatch.setattr(http, "_host_backoff", {})
+    monkeypatch.setattr(http, "_circuit", {})
+    monkeypatch.setattr(http, "_domain_last_request", {})
+    return calls, clock
+
+
+def test_an_api_outage_opens_its_circuit_and_stops_spending_requests(monkeypatch) -> None:
+    from norway_company_agent import http
+
+    calls, _ = _outage(monkeypatch, http)
+    accounts = "https://data.brreg.no/regnskapsregisteret/regnskap/{}"
+    assert http.fetch_json(accounts.format("913229169")).error == "HTTP 503 (Service Unavailable)"
+    assert len(calls) == 4  # a short failure streak is still retried in full
+    second = http.fetch_json(accounts.format("923609016"))
+    assert len(calls) == 6  # the 6th failure, 50 s into the streak, opens the circuit and stops the retries
+    assert "skipped" in second.error
+    skipped = http.fetch_json(accounts.format("926685708"))
+    assert len(calls) == 6  # no request while the circuit is open
+    assert skipped.status == 0 and skipped.error.startswith("Service unavailable; skipped")
+
+
+def test_a_short_blip_is_retried_and_never_skips_companies(monkeypatch) -> None:
+    from norway_company_agent import http
+
+    calls, clock = _outage(monkeypatch, http)
+    real_urlopen = http.urllib.request.urlopen
+
+    def fast_failures(request: Any, timeout: float) -> _FakeResponse:
+        clock[0] -= 9.0  # 1 s per request instead of 10: 8 failures within 8 s
+        return real_urlopen(request, timeout)
+
+    monkeypatch.setattr(http.urllib.request, "urlopen", fast_failures)
+    accounts = "https://data.brreg.no/regnskapsregisteret/regnskap/{}"
+    for org in ("913229169", "923609016"):
+        http.fetch_json(accounts.format(org))
+    before = len(calls)
+    http.fetch_json(accounts.format("926685708"))
+    assert len(calls) == before + 4  # still fetched (and retried): a blip is not an outage
+
+
+def test_an_outage_of_one_brreg_api_does_not_hold_up_the_entity_register(monkeypatch) -> None:
+    from norway_company_agent import http
+
+    calls, _ = _outage(monkeypatch, http)
+    http.fetch_json("https://data.brreg.no/regnskapsregisteret/regnskap/913229169")
+    assert http._host_backoff.get("data.brreg.no/regnskapsregisteret", 0) >= 0.5
+    result = http.fetch_json("https://data.brreg.no/enhetsregisteret/api/enheter/913229169")
+    assert result.status == 200
+    assert "data.brreg.no/enhetsregisteret" not in http._host_backoff
+    assert "backoff:data.brreg.no/enhetsregisteret" not in http._domain_last_request  # never waited on the slow lane
+
+
+def test_after_the_cooldown_one_probe_goes_out_and_a_success_closes_the_circuit(monkeypatch) -> None:
+    from norway_company_agent import http
+
+    calls, clock = _outage(monkeypatch, http)
+    accounts = "https://data.brreg.no/regnskapsregisteret/regnskap/{}"
+    for org in ("913229169", "923609016"):
+        http.fetch_json(accounts.format(org))
+    clock[0] += http.CIRCUIT_COOLDOWN + 1
+    monkeypatch.setattr(http.urllib.request, "urlopen", lambda request, timeout: calls.append(request.full_url) or _FakeResponse(b'{"ok": true}'))
+    before = len(calls)
+    assert http.fetch_json(accounts.format("926685708")).status == 200
+    assert len(calls) == before + 1
+    assert "data.brreg.no/regnskapsregisteret" not in http._circuit
 
 
 def test_module_crash_is_reported_as_source_error_not_budget_cut(monkeypatch, tmp_path) -> None:

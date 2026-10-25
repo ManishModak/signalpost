@@ -10,6 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.robotparser
+import zlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -164,7 +165,7 @@ def _robots_allowed(url: str, timeout: float) -> bool:
         try:
             request = urllib.request.Request(robots_url, headers={"User-Agent": USER_AGENT})
             with SAFE_OPENER.open(request, timeout=min(2.5, timeout)) as response:
-                parser.parse(response.read().decode("utf-8", errors="replace").splitlines())
+                parser.parse(_decode_html(response.read(), "text/plain; charset=utf-8").splitlines())
         except Exception:
             # An unavailable robots file is not permission to ignore explicit site terms; callers retain
             # the URL and can route uncertain domains to review. For this bounded homepage POC, allow one
@@ -305,6 +306,12 @@ def _priority_links(base_url: str, soup: BeautifulSoup, limit: int = 8) -> list[
 
 
 def _decode_html(raw: bytes, content_type: str = "") -> str:
+    # Some servers gzip the body even though we send no Accept-Encoding; urllib leaves it compressed.
+    if raw[:2] == b"\x1f\x8b":
+        try:
+            raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, HOMEPAGE_MAX_BYTES)
+        except zlib.error:
+            pass
     if "charset=" in content_type.lower():
         cs = content_type.lower().split("charset=")[-1].split(";")[0].strip().strip('"\'')
         try:

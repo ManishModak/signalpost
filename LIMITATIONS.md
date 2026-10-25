@@ -9,7 +9,8 @@ Signalpost strictly abides by Section 6 of the Builderr competition rules and th
 - **No Unofficial Client Wrappers:** The codebase contains zero unofficial scrapers, headless browser hacks, or reverse-engineered API clients for prohibited platforms.
 - **Owned Footprint Outbound Pointers:** Social media links (e.g. `https://linkedin.com/company/...`, `https://facebook.com/...`) are harvested exclusively as declared outbound links from the company's verified homepage HTML, strictly formatted as owned entity pointers without making any outbound requests to the social platforms.
 - **Directory Restrictions:** `proff.no`, `purehelp.no`, `1881.no`, `gulesider.no`, and property portals (`styrerommet.no`, `obos.no`, etc.) are explicitly blacklisted in `BLOCKED_DISCOVERY_HOSTS` to respect publisher terms of service.
-- **Robots.txt & Rate Limiting:** All outbound web requests respect `robots.txt` disallow rules, carry an identifying user agent (`builderr-signalpost-poc/0.1 (+https://builderr.ai)`), and pace concurrent requests with a minimum 50ms per-domain delay (200ms for the Brønnøysund registry, 500ms for fagfolkguiden). On HTTP 429/503 from a registry API, the client honours `Retry-After` (capped at 30s) and widens that host's delay (up to 5s), easing it back after successful calls. A fagfolkguiden page that times out, is throttled (429) or fails with a server error gets one retry; a 404 means the company isn't listed.
+- **Robots.txt & Rate Limiting:** All outbound web requests respect `robots.txt` disallow rules, carry an identifying user agent (`builderr-signalpost-poc/0.1 (+https://builderr.ai)`), and pace concurrent requests with a minimum 50ms per-domain delay (200ms for the Brønnøysund registry, 500ms for fagfolkguiden). On HTTP 429/503 from a registry API, the client honours `Retry-After` (capped at 30s) and widens that API's delay (up to 5s, keyed by host and first path segment, so a struggling accounts API never slows the entity register), easing it back after successful calls. An API that fails 6 times in a row over at least 30s (503, other 5xx or network errors) is treated as down: its calls are skipped for 120s and reported as `source_error`, then one probe request tests it again. An outage therefore costs neither time nor request budget, and a short blip is still retried. A fagfolkguiden page that times out, is throttled (429) or fails with a server error gets one retry; a 404 means the company isn't listed.
+- **fagfolkguiden.no:** its robots.txt allows `/bedrift/` company pages for all agents, and it publishes no terms of use restricting automated access (checked Oct 25, 2026: `/om-oss` has none; `/vilkar`, `/brukervilkar` and `/personvern` return 404). We read only the public rating summary on a company's own page, one page per company.
 
 ---
 
@@ -27,7 +28,7 @@ All outbound URLs discovered from registry records or candidate slug generation 
 3. **Redirect Protection:**
    Outbound HTTP requests use `SafeRedirectHandler`, which re-evaluates `assert_public_url` on every redirect step to prevent DNS-rebinding attacks or open redirect abuse.
 4. **Payload Size Limits:**
-   All web responses are bounded by a strict maximum byte limit (2,000,000 bytes for homepages; 1,000,000 bytes for secondary pages) to prevent resource exhaustion or zip-bomb equivalents.
+   All web responses are bounded by a strict maximum byte limit (5,000,000 bytes for homepages; 1,000,000 bytes for secondary pages) to prevent resource exhaustion. A body a server gzips without being asked is decompressed only up to 5,000,000 bytes, so a zip bomb can't expand past the cap.
 
 ---
 
@@ -49,7 +50,7 @@ Builderr evaluators never need credentials tied to personal developer accounts.
 - Core agent codebase: MIT License.
 - External dependencies:
   - `extruct` (BSD 3-Clause)
-  - `trafilatura` (GPL-3.0 / Apache-2.0 compatible)
+  - `trafilatura` 2.2.0 (Apache-2.0; only versions before 1.8.0 were GPL-3.0)
   - `beautifulsoup4` (MIT)
   - `pydantic` (MIT)
   - `lxml` (BSD)

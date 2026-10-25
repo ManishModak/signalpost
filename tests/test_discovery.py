@@ -153,6 +153,55 @@ def test_reverse_proof_rejects_competing_org_number_with_norwegian_spacing() -> 
     assert any("different organisation number" in r for r in assessment["reasons"])
 
 
+def _operator_profile(org: str, name: str, homepage_footer: str) -> dict:
+    """A site whose own org number sits only on an inner page, with the given homepage footer."""
+    return {
+        "organisation_number": org,
+        "name": name,
+        "evidence": {
+            "registry_live": {"value": {"business_address": {"postnummer": "4550", "poststed": "FARSUND"}}},
+            "roles": {"value": {"roles": []}},
+            "website": {
+                "status": "available",
+                "value": {
+                    "final_url": "https://kulturhusetbackes.no/",
+                    "title": "Kulturhuset Backes i Farsund",
+                    "identity_text_excerpt": homepage_footer,
+                    "pages": [{
+                        "url": "https://kulturhusetbackes.no/om-kulturhuset/",
+                        "title": "Om oss - Kulturhuset Backes",
+                        "main_text_excerpt": f"I 1995 ble Backes Bu etablert som egen stiftelse (org.nr. {org}).",
+                    }],
+                },
+            },
+        },
+    }
+
+
+def test_site_operated_by_another_org_is_not_published_for_a_company_named_on_an_inner_page() -> None:
+    """Homepage footer names the operating company; the foundation appears only in its history page."""
+    profile = _operator_profile("975338010", "STIFTELSEN BACKES BU", "Brogaten 4, 4550 Farsund Org. nr: 917 036 500")
+    assessment = assess_website_identity(profile)
+    assert assessment["publishable"] is False
+    assert assessment["status"] == "rejected_competing_org"
+    assert any("site operated by another entity" in r for r in assessment["reasons"])
+
+
+def test_shared_footer_listing_this_company_still_proves_identity() -> None:
+    """A footer listing this company's org number next to a sister company's keeps the site publishable."""
+    footer = "STIFTELSEN BACKES BU | Org.nr 975 338 010 Kulturhuset Backes Bu AS | Org.nr 917 036 500"
+    assessment = assess_website_identity(_operator_profile("975338010", "STIFTELSEN BACKES BU", footer))
+    assert assessment["publishable"] is True
+
+
+def test_gzip_body_sent_without_accept_encoding_is_decoded() -> None:
+    import gzip
+    from norway_company_agent.website import _decode_html
+
+    html = "<html><title>Valdres Installasjon</title>Org.nr 935 762 286 – ærlig håndverk</html>"
+    assert _decode_html(gzip.compress(html.encode("utf-8")), "text/html; charset=utf-8") == html
+
+
 def test_reverse_proof_rejects_unverified_no_domain() -> None:
     """Verify that a candidate .no domain matching name tokens is rejected if it lacks reverse proof."""
     profile = {

@@ -188,6 +188,11 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     raw_org_matches = re.findall(r"\b([89]\d{2}[\s\u00a0\.-]?\d{3}[\s\u00a0\.-]?\d{3})\b", candidate_text)
     detected_orgs = {re.sub(r"\D", "", m) for m in raw_org_matches if len(re.sub(r"\D", "", m)) == 9}
     competing_orgs = detected_orgs - {org_digits} if org_digits else detected_orgs
+    # The org number on the homepage (usually the footer) names the site's operator. If it is another
+    # company's and ours appears only on inner pages (e.g. a foundation's history page on the operating
+    # company's site), the site is not this company's own.
+    homepage_orgs = {re.sub(r"\D", "", m) for m in re.findall(r"\b([89]\d{2}[\s\u00a0\.-]?\d{3}[\s\u00a0\.-]?\d{3})\b", homepage_candidate_text)}
+    foreign_operator_orgs = {o for o in homepage_orgs if len(o) == 9 and o != org_digits} if org_digits and org_digits not in homepage_orgs else set()
 
     candidate_source = (
         website.get("candidate_source")
@@ -270,8 +275,8 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     )
 
     is_competing_org = False
-    if competing_orgs and (not org_digits or org_digits not in detected_orgs):
-        if overordnet_enhet and overordnet_enhet in competing_orgs:
+    if foreign_operator_orgs or (competing_orgs and (not org_digits or org_digits not in detected_orgs)):
+        if overordnet_enhet and overordnet_enhet in (foreign_operator_orgs or competing_orgs):
             is_parent_or_group = True
             group_org = overordnet_enhet
         else:
@@ -284,6 +289,9 @@ def assess_website_identity(profile: dict[str, Any]) -> dict[str, Any]:
     elif is_parent_or_group:
         score = 0.5
         reasons.append(f"candidate domain discloses parent or group organisation number ({group_org}); labelled as parent_or_group_site relation, not official_website")
+    elif is_competing_org and foreign_operator_orgs and org_digits in detected_orgs:
+        score = 0.2
+        reasons.append(f"homepage shows another organisation number ({sorted(foreign_operator_orgs)[:2]}) and not this company's: site operated by another entity")
     elif is_competing_org:
         score = 0.2
         reasons.append(f"different organisation number found on candidate domain ({list(detected_orgs)[:2]})")

@@ -232,7 +232,7 @@ def test_news_from_news_secondary_pages() -> None:
     # Specific article URL preferred over archive index
     assert rec["source_url"] == "https://www.rittal.com/no-no/Selskap/Presse/Pressemeldinger/Blue_e_chiller"
     assert rec["content_sha256"] == "2" * 64
-    assert rec["value"]["captured_news_pages"] == 2
+    assert rec["value"]["captured_news_pages"] == 1  # the "Pressemeldinger" index is a navigation title, not news
 
 
 def test_reviews_from_embedded_aggregate_rating() -> None:
@@ -363,7 +363,8 @@ def test_news_ignores_undated_old_and_navigation_articles() -> None:
     assert [a["headline"] for a in rec["value"]["articles"]] == ["Ny avtale med Equinor"]
 
     # Branded navigation titles and old undated news-path posts are dropped too.
-    nav = [{"@type": "Article", "headline": "Personvern - Example", "datePublished": recent}]
+    nav = [{"@type": "Article", "headline": h, "datePublished": recent}
+           for h in ("Personvern - Example", "Personvernerklæring - Example", "Historia - Example", "Press &amp; Media - Example")]
     rec, _ = fetch_company_news({"organisation_number": "999888777"}, site(nav))
     assert rec["status"] == "not_found"
     old_page = {"url": "https://example.no/nyheter/agrisja", "title": "Vi deltok på Agrisjå 2021",
@@ -372,3 +373,14 @@ def test_news_ignores_undated_old_and_navigation_articles() -> None:
     record["value"]["pages"] = [old_page]
     rec, _ = fetch_company_news({"organisation_number": "999888777"}, record)
     assert rec["status"] == "not_found"
+
+
+def test_newspaper_articles_are_not_published_as_company_news() -> None:
+    """A newspaper's own site is full of dated articles about others; none of them is news about the publisher."""
+    recent = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+    record = {"status": "available", "source_url": "https://www.indre.no/", "value": {
+        "final_url": "https://www.indre.no/", "title": "Indre Akershus Blad", "pages": [],
+        "json_ld": [{"@type": "NewsArticle", "headline": "Felleskjøpet Bjørkelangen skal ansette ny siloleder", "datePublished": recent}]}}
+    rec, _ = fetch_company_news({"organisation_number": "912960277", "industry_code": "58.130"}, record)
+    assert rec["status"] == "not_found"
+    assert "Media publisher" in rec["note"]
