@@ -41,7 +41,7 @@ uv sync --frozen
 ```
 
 ### 2. Standalone Production Run (Recommended)
-Run the pipeline on a batch file of organisation numbers. Time and request budgets scale with the batch size (per 100 companies: 2,580 s and 1,900 requests):
+Run the pipeline on a batch file of organisation numbers. It writes the envelopes and, next to them, `viewer.html`. Time and request budgets scale with the batch size (per 100 companies: 2,580 s and 1,900 requests):
 
 ```bash
 uv run python -m signalpost.run --input batch.jsonl --output envelopes.jsonl
@@ -54,7 +54,7 @@ Options:
 - `--max-requests`: Outbound request budget (default: 1,900 per 100 companies). Registry calls are reserved; the website crawl, jobs, news and reviews are skipped first when it runs low
 - `--bulk`: Brønnøysund bulk registry file (default: `brreg-enheter.csv`, downloaded on first run). Pass Builderr's frozen registry snapshot here, gzip-compressed or plain CSV. Companies missing from it (e.g. deleted since the snapshot), or a failed download, never stop the run: identity then comes from the live registry API the runner already calls for every company
 - `--workers`: Number of concurrent worker threads (default: `8`)
-- `--viewer`: Optional path to emit standalone HTML intelligence viewer (e.g. `--viewer viewer.html`)
+- `--viewer`: Path of the self-contained HTML viewer (default: `viewer.html` next to `--output`). It lets you search, filter and compare companies and open every claim's source, retrieval time and content hash, on desktop and mobile
 
 ### 3. Evaluation Harness
 To run the evaluation harness against evaluation splits and gold labels:
@@ -94,7 +94,7 @@ Tracked submission artifacts are committed in `submission/smoke-100/`:
 ## Identity Gate & Parent/Group Rules
 
 To prevent wrong-company publications:
-1. **Candidate order:** the registry homepage first, then the registry e-mail domain, then guesses from the legal name (.no, then .com). Every candidate must pass the identity gate on its own. A failed registry homepage (often a property manager's or accountant's site) doesn't stop the search. A `www.` host with no DNS record or a certificate for the bare domain only gets one retry on the bare domain. A slow page (read timeout) gets one retry; a guessed host that never answers does not. Registry homepages are fetched with a lowercased host (the registry has entries like `Www.Example.no`), homepages up to 5 MB are read (a page or robots.txt the server gzips without being asked is decompressed), and a page whose main text the extractor misses (often a contact page) is read as its whole visible text.
+1. **Candidate order:** the registry homepage first, then the registry e-mail domain, then guesses from the legal name (.no, then .com). Every candidate must pass the identity gate on its own. A failed registry homepage (often a property manager's or accountant's site) doesn't stop the search. A `www.` host with no DNS record or a certificate for the bare domain only gets one retry on the bare domain. A slow page (read timeout) gets one retry; a guessed host that never answers does not. Registry homepages are fetched with a lowercased host (the registry has entries like `Www.Example.no`), pages up to 5 MB are read (a page or robots.txt the server gzips without being asked is decompressed), and a page whose main text the extractor misses (often a contact page) is read as its whole visible text.
 2. **Holding Company Rule:** Companies with `HOLDING` in legal name or NACE `64.2x` receive no website unless their exact 9-digit organisation number appears directly on the site.
 3. **Group sites:** a site showing a different organisation number is rejected. So is a site whose homepage (usually its footer) shows another company's number but not ours, even when ours appears on an inner page: that is the other company's site, as with a foundation named on the history page of the company that runs the building. It is labelled `parent_or_group_site` only when that number is the registry's parent unit. A shared brand name alone proves nothing, so we abstain. A footer listing our number next to a sister company's still proves the site.
 4. **Proof per route:**

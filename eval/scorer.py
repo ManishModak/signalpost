@@ -507,9 +507,9 @@ def evaluate_ux(
         score += 2.0
     if "searchInput" in content and "filter-chip" in content:
         score += 2.0
-    if "scrollToClaim" in content and "status-available" in content and "status-not_found" in content:
+    if "scrollToClaim" in content and "state-found" in content and "state-absent" in content:
         score += 1.5
-    if "compareTable" in content and "renderCompare" in content and "r.revenue" in content and "role_code" in content:
+    if "compareTable" in content and "renderCompare" in content and "'revenue'" in content and "'DAGL'" in content:
         score += 1.5
     if "changesList" in content and "renderChanges" in content:
         score += 1.0

@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import json
 import random
+import ssl
 import threading
 import time
 import urllib.error
@@ -12,6 +13,8 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+
+import certifi
 
 class RequestCounter(urllib.request.BaseHandler):
     """Counts every outbound HTTP(S) request urllib sends, including retries and redirect hops.
@@ -39,8 +42,23 @@ class RequestCounter(urllib.request.BaseHandler):
     https_request = http_request
 
 
+def _tls_context() -> ssl.SSLContext:
+    """TLS context shared by every opener: the OS trust store plus Mozilla's roots (certifi).
+
+    A host with a stale CA bundle then still verifies sites on newer chains (macOS lacked
+    ISRG Root X2 on Oct 25, 2026, so Let's Encrypt "YE" sites failed there but not on Linux).
+    It offers ALPN http/1.1 like urllib's own default context: some site firewalls answer 403 to a
+    TLS hello without ALPN (christinef.no, teknisksenter.no, urmakerkarlsson.no on Oct 26, 2026).
+    """
+    context = ssl.create_default_context()
+    context.load_verify_locations(certifi.where())
+    context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+TLS_CONTEXT = _tls_context()
 REQUEST_COUNTER = RequestCounter()
-urllib.request.install_opener(urllib.request.build_opener(REQUEST_COUNTER))
+urllib.request.install_opener(urllib.request.build_opener(REQUEST_COUNTER, urllib.request.HTTPSHandler(context=TLS_CONTEXT)))
 
 _domain_locks: dict[str, threading.Lock] = {}
 _domain_last_request: dict[str, float] = {}

@@ -289,3 +289,46 @@ def test_scorer_synthesis_and_ux_evaluation() -> None:
     assert score["breakdown"]["ux"]["score"] == 8.0
     assert score["total_score"] >= 65.0
     assert score["qualified"] is True
+
+
+def test_documented_command_writes_the_viewer_next_to_the_envelopes(monkeypatch, tmp_path) -> None:
+    """The one evaluator command produces viewer.html beside the envelopes without extra flags."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("signalpost_runner", ROOT / "src" / "signalpost" / "run.py")
+    run = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run)
+    calls: list[dict] = []
+    monkeypatch.setattr(run, "run_batch", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(sys, "argv", ["run", "--input", "batch.jsonl", "--output", str(tmp_path / "out" / "envelopes.jsonl")])
+    run.main()
+    assert calls[0]["viewer_path"] == tmp_path / "out" / "viewer.html"
+
+
+def test_viewer_shows_absent_facts_as_absent_and_keeps_page_text_inside_the_script(tmp_path) -> None:
+    """No defaults stand in for missing registry facts, and a page excerpt cannot close the data script."""
+    from norway_company_agent.viewer import company_view
+
+    bare = {"organisation_number": "123456789", "name": "TOM AS", "evidence": {}}
+    view = company_view(bare)
+    assert (view["legal_form"], view["municipality"], view["employees"], view["website"]) == (None, None, None, None)
+    assert view["accounts"] == [] and view["facts"] == []
+
+    hostile = {**bare, "synthesis": {"sections": {"what_it_does": {"text": "</script><script>alert(1)</script>"}}}}
+    page = generate_html_viewer([hostile], tmp_path / "viewer.html").read_text(encoding="utf-8")
+    assert page.count("</script>") == 1
+    assert "100.0% Complete" not in page and "100% complete" not in page
+
+
+def test_viewer_keeps_customer_ratings_apart_from_directory_scores() -> None:
+    """A Google rating found via the directory is a customer rating; the directory's own profile score is not."""
+    from norway_company_agent.viewer import company_view
+
+    def view(value: dict) -> dict:
+        reviews = {"status": "available", "source_url": "https://fagfolkguiden.no/bedrift/x", "value": value}
+        return company_view({"organisation_number": "123456789", "name": "X AS", "evidence": {"reviews": reviews}})["review"]
+
+    rated = view({"rating": 4.8, "review_count": 23, "scale": 5})
+    assert (rated["rating"], rated["count"], rated["scale"]) == (4.8, 23, 5)
+    scored = view({"source": "fagfolkguiden_profile_score", "score": 80, "scale": 100})
+    assert scored["rating"] is None and scored["score"] == 80

@@ -20,7 +20,7 @@ import tldextract
 import trafilatura
 
 from .evidence import evidence
-from .http import REQUEST_COUNTER
+from .http import REQUEST_COUNTER, TLS_CONTEXT
 
 USER_AGENT = "builderr-signalpost-poc/0.1 (+https://builderr.ai)"
 SOCIAL_HOSTS = {
@@ -77,7 +77,7 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-SAFE_OPENER = urllib.request.build_opener(SafeRedirectHandler(), REQUEST_COUNTER)
+SAFE_OPENER = urllib.request.build_opener(SafeRedirectHandler(), REQUEST_COUNTER, urllib.request.HTTPSHandler(context=TLS_CONTEXT))
 
 
 def normalize_homepage(value: str | None) -> str | None:
@@ -149,31 +149,43 @@ def _registered_domain(url: str) -> str:
     return ext.top_domain_under_public_suffix
 
 
-# One robots.txt fetch per origin per process; None means "unavailable, allow". Saves one
-# outbound request per crawled page against the per-shard request budget.
-_ROBOTS_CACHE: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+# One robots.txt fetch per origin per process. Saves one outbound request per crawled page against
+# the per-shard request budget.
+_ROBOTS_CACHE: dict[str, urllib.robotparser.RobotFileParser] = {}
+# Why robots.txt could not be reached at an origin (network, TLS, timeout). Not cached as a verdict, so a
+# retry fetches it again; fetch_website reports this reason so the www. and timeout retries still see it.
+_ROBOTS_UNREACHABLE: dict[str, str] = {}
+# A slow robots.txt is not a refusal: it gets at least this long (pages get 4.5 s), once per origin.
+ROBOTS_TIMEOUT = 10.0
 
 
 def _robots_allowed(url: str, timeout: float) -> bool:
+    """Whether robots.txt lets USER_AGENT fetch url, read as RFC 9309 says: a missing file (4xx)
+    allows everything; a file that can't be read (5xx, timeout, network or TLS error) disallows the
+    whole site, as does 401/403 (Python's robotparser rule). A DNS failure raises from assert_public_url.
+    An unreachable file is recorded in _ROBOTS_UNREACHABLE instead of the cache."""
     assert_public_url(url)
     parsed = urllib.parse.urlparse(url)
     origin = f"{parsed.scheme}://{parsed.netloc}".lower()
     if origin not in _ROBOTS_CACHE:
         robots_url = origin + "/robots.txt"
-        parser: urllib.robotparser.RobotFileParser | None = urllib.robotparser.RobotFileParser()
-        parser.set_url(robots_url)
+        parser = urllib.robotparser.RobotFileParser(robots_url)
         try:
             request = urllib.request.Request(robots_url, headers={"User-Agent": USER_AGENT})
-            with SAFE_OPENER.open(request, timeout=min(2.5, timeout)) as response:
+            with SAFE_OPENER.open(request, timeout=max(timeout, ROBOTS_TIMEOUT)) as response:
                 parser.parse(_decode_html(response.read(), "text/plain; charset=utf-8").splitlines())
-        except Exception:
-            # An unavailable robots file is not permission to ignore explicit site terms; callers retain
-            # the URL and can route uncertain domains to review. For this bounded homepage POC, allow one
-            # ordinary GET when robots.txt is absent rather than crawl deeper.
-            parser = None
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403) or exc.code >= 500:
+                parser.disallow_all = True
+            else:
+                parser.allow_all = True
+        except Exception as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            _ROBOTS_UNREACHABLE[origin] = f"{type(exc).__name__}: {str(reason)[:180]}"
+            return False
+        _ROBOTS_UNREACHABLE.pop(origin, None)
         _ROBOTS_CACHE[origin] = parser
-    cached = _ROBOTS_CACHE[origin]
-    return True if cached is None else cached.can_fetch(USER_AGENT, url)
+    return _ROBOTS_CACHE[origin].can_fetch(USER_AGENT, url)
 
 
 
@@ -435,7 +447,7 @@ def crawl_pages(value: dict[str, Any], links: list[str], *, timeout: float, max_
                 page_url,
                 homepage_domain=value["registered_domain"],
                 timeout=timeout,
-                max_bytes=min(max_bytes, 1_000_000),
+                max_bytes=max_bytes,
             )
             metrics["requests"] += page_requests
             metrics["bytes"] += page_bytes
@@ -476,6 +488,10 @@ def fetch_website(
     except ValueError as exc:
         return evidence("website", "blocked", source_type, normalized, note=str(exc)), {"requests": 0, "bytes": 0, "latencies_ms": []}
     if not _robots_allowed(normalized, timeout):
+        parsed = urllib.parse.urlparse(normalized)
+        unreachable = _ROBOTS_UNREACHABLE.pop(f"{parsed.scheme}://{parsed.netloc}".lower(), None)
+        if unreachable:
+            return evidence("website", "source_error", source_type, normalized, note=f"robots.txt unreachable: {unreachable}"), {"requests": 1, "bytes": 0, "latencies_ms": []}
         return evidence("website", "blocked", source_type, normalized, note="robots.txt disallows this user agent"), {"requests": 1, "bytes": 0, "latencies_ms": []}
     started = time.monotonic()
     request = urllib.request.Request(normalized, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"})

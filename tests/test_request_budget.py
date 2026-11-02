@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 from typing import Any
 
 from norway_company_agent import discovery, identity, website
@@ -33,6 +34,39 @@ def test_robots_txt_is_fetched_once_per_origin(monkeypatch) -> None:
     assert website._robots_allowed("https://example.no/kontakt", 4.5)
     assert not website._robots_allowed("https://example.no/private/x", 4.5)
     assert fetched == ["https://example.no/robots.txt"]
+
+
+def test_an_unreadable_robots_file_blocks_the_site_and_a_missing_one_allows_it(monkeypatch) -> None:
+    def fake_open(request: Any, timeout: float) -> _FakeResponse:
+        host = request.full_url.split("/")[2]
+        if host == "slow.no":
+            raise TimeoutError("timed out")
+        code = {"down.no": 503, "denied.no": 403, "missing.no": 404}[host]
+        raise website.urllib.error.HTTPError(request.full_url, code, "", {}, None)
+
+    monkeypatch.setattr(website, "assert_public_url", lambda url: None)
+    monkeypatch.setattr(website.SAFE_OPENER, "open", fake_open)
+    monkeypatch.setattr(website, "_ROBOTS_CACHE", {})
+
+    assert not website._robots_allowed("https://slow.no/", 15.0)
+    assert not website._robots_allowed("https://down.no/", 15.0)
+    assert not website._robots_allowed("https://denied.no/", 15.0)
+    assert website._robots_allowed("https://missing.no/", 15.0)
+
+
+def test_an_unreachable_robots_file_reports_its_error_so_the_bare_domain_is_tried(monkeypatch) -> None:
+    def fake_open(request: Any, timeout: float) -> _FakeResponse:
+        raise website.urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED] Hostname mismatch, certificate is not valid for 'www.example.no'")
+
+    monkeypatch.setattr(website, "assert_public_url", lambda url: None)
+    monkeypatch.setattr(website.SAFE_OPENER, "open", fake_open)
+    monkeypatch.setattr(website, "_ROBOTS_CACHE", {})
+    monkeypatch.setattr(website, "_ROBOTS_UNREACHABLE", {})
+
+    record, metrics = website.fetch_website("https://www.example.no/")
+    assert record["status"] == "source_error" and "hostname mismatch" in record["note"].lower()
+    assert website._www_host_failed("https://www.example.no/", record)
+    assert website._ROBOTS_CACHE == {} and metrics["requests"] == 1
 
 
 def _staged_fixture(monkeypatch, passes: bool) -> list[list[str]]:
@@ -272,3 +306,29 @@ def test_group_structure_is_not_fetched_when_the_registry_says_no_group() -> Non
 
     fetched, records = run(in_group=True)
     assert any("konsernstruktur" in url for url in fetched)
+
+
+def test_a_heavy_subpage_is_still_read(monkeypatch) -> None:
+    """A 1.3 MB privacy page (builder sites inline their scripts) can carry the org number the gate needs."""
+
+    class _Page(io.BytesIO):
+        headers = {"content-type": "text/html; charset=utf-8"}
+
+        def geturl(self) -> str:
+            return "https://example.no/personvern"
+
+        def __enter__(self) -> "_Page":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            self.close()
+
+    body = b"<html><body><script>" + b"x" * 1_300_000 + b"</script><footer>Example AS, Organisasjonsnummer: 922 601 348</footer></body></html>"
+    monkeypatch.setattr(website, "_robots_allowed", lambda url, timeout: True)
+    monkeypatch.setattr(website.SAFE_OPENER, "open", lambda request, timeout: _Page(body))
+    value = {"registered_domain": "example.no", "pages": [], "social_links": [], "crawl_errors": []}
+
+    website.crawl_pages(value, ["https://example.no/personvern"], timeout=4.5, max_bytes=website.HOMEPAGE_MAX_BYTES)
+
+    assert value["crawl_errors"] == []
+    assert "922 601 348" in json.dumps(value["pages"], ensure_ascii=False)

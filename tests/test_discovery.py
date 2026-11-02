@@ -202,6 +202,32 @@ def test_gzip_body_sent_without_accept_encoding_is_decoded() -> None:
     assert _decode_html(gzip.compress(html.encode("utf-8")), "text/html; charset=utf-8") == html
 
 
+def test_site_fetches_trust_mozilla_roots_beyond_the_os_store() -> None:
+    """Let's Encrypt's newer chain (ISRG Root X2) verifies even where the OS bundle lacks that root (macOS, Oct 2026)."""
+    import urllib.request
+    from norway_company_agent.http import TLS_CONTEXT
+    from norway_company_agent.website import SAFE_OPENER
+
+    roots = {dict(field[0] for field in cert["subject"]).get("commonName") for cert in TLS_CONTEXT.get_ca_certs()}
+    assert "ISRG Root X2" in roots
+    https_handlers = [h for h in SAFE_OPENER.handlers if isinstance(h, urllib.request.HTTPSHandler)]
+    assert [h._context for h in https_handlers] == [TLS_CONTEXT]
+
+
+def test_site_fetches_offer_alpn_like_urllibs_default_context() -> None:
+    """Some site firewalls answer 403 to a TLS hello without ALPN, so ours must offer http/1.1."""
+    import ssl
+    from norway_company_agent.http import TLS_CONTEXT
+
+    outgoing = ssl.MemoryBIO()
+    tls = TLS_CONTEXT.wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname="example.no")
+    try:
+        tls.do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    assert b"http/1.1" in outgoing.read()
+
+
 def test_reverse_proof_rejects_unverified_no_domain() -> None:
     """Verify that a candidate .no domain matching name tokens is rejected if it lacks reverse proof."""
     profile = {

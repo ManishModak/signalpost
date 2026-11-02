@@ -309,7 +309,7 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=8, help="Number of worker threads (default: 8)")
     parser.add_argument("--checkpoint-file", default=None, help="Path to checkpoint file")
     parser.add_argument("--resume", action="store_true", help="Resume from checkpoint if present")
-    parser.add_argument("--viewer", default=None, help="Optional path to output HTML intelligence viewer")
+    parser.add_argument("--viewer", default=None, help="Path of the HTML viewer (default: viewer.html next to --output)")
     parser.add_argument("--modules", default=None, help="Comma-separated module list")
     args = parser.parse_args()
 
@@ -324,7 +324,7 @@ def main() -> None:
         modules=mods,
         checkpoint_file=args.checkpoint_file,
         resume=args.resume,
-        viewer_path=args.viewer,
+        viewer_path=args.viewer or Path(args.output).with_name("viewer.html"),
     )
 
 
