@@ -69,6 +69,33 @@ def test_an_unreachable_robots_file_reports_its_error_so_the_bare_domain_is_trie
     assert website._ROBOTS_CACHE == {} and metrics["requests"] == 1
 
 
+def test_a_host_that_stops_resolving_before_its_robots_check_is_a_source_error_not_a_crash(monkeypatch) -> None:
+    """Kaggle, Nov 3, 2026: expiring domains answered the homepage's DNS lookup and failed the robots one,
+    and the ValueError crashed the company's website, jobs, news and reviews modules."""
+    lookups: list[str] = []
+
+    def flaky_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
+        lookups.append(host)
+        if len(lookups) == 1:
+            return [(website.socket.AF_INET, website.socket.SOCK_STREAM, 6, "", ("93.184.215.14", 443))]
+        raise website.socket.gaierror(-2, "Name or service not known")
+
+    requested: list[str] = []
+
+    def record_request(request: Any, timeout: float) -> _FakeResponse:
+        requested.append(request.full_url)
+        raise website.urllib.error.URLError("unexpected request")
+
+    monkeypatch.setattr(website.socket, "getaddrinfo", flaky_getaddrinfo)
+    monkeypatch.setattr(website.SAFE_OPENER, "open", record_request)
+    monkeypatch.setattr(website, "_ROBOTS_CACHE", {})
+    monkeypatch.setattr(website, "_ROBOTS_UNREACHABLE", {})
+
+    record, _ = website.fetch_website("https://www.example.no/")
+    assert record["status"] == "source_error" and "did not resolve" in record["note"]
+    assert requested == [] and website._ROBOTS_UNREACHABLE == {}
+
+
 def test_a_site_whose_https_robots_file_fails_tls_is_still_read_over_http(monkeypatch) -> None:
     """The homepage's http and www./bare fallbacks also apply when it is robots.txt that can't connect."""
     class Page(_FakeResponse):

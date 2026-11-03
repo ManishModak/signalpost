@@ -152,7 +152,7 @@ def _registered_domain(url: str) -> str:
 # One robots.txt fetch per origin per process. Saves one outbound request per crawled page against
 # the per-shard request budget.
 _ROBOTS_CACHE: dict[str, urllib.robotparser.RobotFileParser] = {}
-# Why robots.txt could not be reached at an origin (network, TLS, timeout). Not cached as a verdict, so a
+# Why robots.txt could not be reached at an origin (DNS, network, TLS, timeout). Not cached as a verdict, so a
 # retry fetches it again; fetch_website reports this reason so the www. and timeout retries still see it.
 _ROBOTS_UNREACHABLE: dict[str, str] = {}
 # A slow robots.txt is not a refusal: it gets at least this long (pages get 4.5 s), once per origin.
@@ -162,11 +162,16 @@ ROBOTS_TIMEOUT = 10.0
 def _robots_allowed(url: str, timeout: float) -> bool:
     """Whether robots.txt lets USER_AGENT fetch url, read as RFC 9309 says: a missing file (4xx)
     allows everything; a file that can't be read (5xx, timeout, network or TLS error) disallows the
-    whole site, as does 401/403 (Python's robotparser rule). A DNS failure raises from assert_public_url.
-    An unreachable file is recorded in _ROBOTS_UNREACHABLE instead of the cache."""
-    assert_public_url(url)
+    whole site, as does 401/403 (Python's robotparser rule). An unreachable file, including a host that
+    stops resolving between the caller's own check and this one, is recorded in _ROBOTS_UNREACHABLE
+    instead of the cache; a verdict clears that record."""
     parsed = urllib.parse.urlparse(url)
     origin = f"{parsed.scheme}://{parsed.netloc}".lower()
+    try:
+        assert_public_url(url)
+    except ValueError as exc:
+        _ROBOTS_UNREACHABLE[origin] = f"ValueError: {exc}"
+        return False
     if origin not in _ROBOTS_CACHE:
         robots_url = origin + "/robots.txt"
         parser = urllib.robotparser.RobotFileParser(robots_url)
@@ -183,8 +188,8 @@ def _robots_allowed(url: str, timeout: float) -> bool:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
             _ROBOTS_UNREACHABLE[origin] = f"{type(exc).__name__}: {str(reason)[:180]}"
             return False
-        _ROBOTS_UNREACHABLE.pop(origin, None)
         _ROBOTS_CACHE[origin] = parser
+    _ROBOTS_UNREACHABLE.pop(origin, None)
     return _ROBOTS_CACHE[origin].can_fetch(USER_AGENT, url)
 
 
