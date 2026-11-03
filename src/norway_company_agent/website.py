@@ -437,6 +437,21 @@ def _generate_url_fallbacks(url: str) -> list[str]:
     return res
 
 
+def _fallback_record(url: str, *, timeout: float, max_bytes: int, source_type: str, max_pages: int, primary_requests: int, primary_ms: int) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """The first available record among url's http and www./bare variants, after url itself failed to
+    connect (homepage or robots.txt); None if none is available. Metrics include the failed primary."""
+    for fallback_url in _generate_url_fallbacks(url):
+        try:
+            record, fb_metrics = fetch_website(fallback_url, timeout=timeout, max_bytes=max_bytes, source_type=source_type, max_pages=max_pages, _is_fallback=True)
+            if record.get("status") == "available":
+                fb_metrics["requests"] += primary_requests
+                fb_metrics["latencies_ms"].insert(0, primary_ms)
+                return record, fb_metrics
+        except Exception:
+            pass
+    return None
+
+
 def crawl_pages(value: dict[str, Any], links: list[str], *, timeout: float, max_bytes: int) -> dict[str, Any]:
     """Fetch same-domain subpages into a website value, appending pages, social links and errors."""
     metrics: dict[str, Any] = {"requests": 0, "bytes": 0, "latencies_ms": []}
@@ -491,6 +506,8 @@ def fetch_website(
         parsed = urllib.parse.urlparse(normalized)
         unreachable = _ROBOTS_UNREACHABLE.pop(f"{parsed.scheme}://{parsed.netloc}".lower(), None)
         if unreachable:
+            if not _is_fallback and (found := _fallback_record(normalized, timeout=timeout, max_bytes=max_bytes, source_type=source_type, max_pages=max_pages, primary_requests=1, primary_ms=0)):
+                return found
             return evidence("website", "source_error", source_type, normalized, note=f"robots.txt unreachable: {unreachable}"), {"requests": 1, "bytes": 0, "latencies_ms": []}
         return evidence("website", "blocked", source_type, normalized, note="robots.txt disallows this user agent"), {"requests": 1, "bytes": 0, "latencies_ms": []}
     started = time.monotonic()
@@ -568,24 +585,9 @@ def fetch_website(
         status = "not_found" if exc.code in {404, 410} else "source_error"
         return evidence("website", status, source_type, normalized, note=f"HTTP {exc.code}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
     except urllib.error.URLError as exc:
-        if not _is_fallback:
-            for fallback_url in _generate_url_fallbacks(normalized):
-                try:
-                    record, fb_metrics = fetch_website(
-                        fallback_url,
-                        timeout=timeout,
-                        max_bytes=max_bytes,
-                        source_type=source_type,
-                        max_pages=max_pages,
-                        _is_fallback=True,
-                    )
-                    if record.get("status") == "available":
-                        fb_metrics["requests"] += 2
-                        fb_metrics["latencies_ms"].insert(0, int((time.monotonic() - started) * 1000))
-                        return record, fb_metrics
-                except Exception:
-                    pass
         elapsed = int((time.monotonic() - started) * 1000)
+        if not _is_fallback and (found := _fallback_record(normalized, timeout=timeout, max_bytes=max_bytes, source_type=source_type, max_pages=max_pages, primary_requests=2, primary_ms=elapsed)):
+            return found
         return evidence("website", "source_error", source_type, normalized, note=f"URLError: {str(exc.reason)[:180]}"), {"requests": 2, "bytes": 0, "latencies_ms": [elapsed]}
     except Exception as exc:
         elapsed = int((time.monotonic() - started) * 1000)

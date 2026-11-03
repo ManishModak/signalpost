@@ -69,6 +69,31 @@ def test_an_unreachable_robots_file_reports_its_error_so_the_bare_domain_is_trie
     assert website._ROBOTS_CACHE == {} and metrics["requests"] == 1
 
 
+def test_a_site_whose_https_robots_file_fails_tls_is_still_read_over_http(monkeypatch) -> None:
+    """The homepage's http and www./bare fallbacks also apply when it is robots.txt that can't connect."""
+    class Page(_FakeResponse):
+        headers = {"content-type": "text/html; charset=utf-8"}
+
+        def geturl(self) -> str:
+            return "http://www.example.no/"
+
+    def fake_open(request: Any, timeout: float) -> _FakeResponse:
+        url = request.full_url
+        if url.startswith("https://"):
+            raise website.urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate")
+        if url.endswith("/robots.txt"):
+            raise website.urllib.error.HTTPError(url, 404, "", {}, None)
+        return Page(b"<html><head><title>Example AS</title></head><body>Example AS, org.nr 123 456 789</body></html>")
+
+    monkeypatch.setattr(website, "assert_public_url", lambda url: None)
+    monkeypatch.setattr(website.SAFE_OPENER, "open", fake_open)
+    monkeypatch.setattr(website, "_ROBOTS_CACHE", {})
+    monkeypatch.setattr(website, "_ROBOTS_UNREACHABLE", {})
+
+    record, _ = website.fetch_website("https://www.example.no/", max_pages=0)
+    assert record["status"] == "available" and record["value"]["final_url"] == "http://www.example.no/"
+
+
 def _staged_fixture(monkeypatch, passes: bool) -> list[list[str]]:
     crawled: list[list[str]] = []
 
