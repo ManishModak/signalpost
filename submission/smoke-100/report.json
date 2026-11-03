@@ -1,5 +1,5 @@
 {
-  "run_id": "run-1791610312",
+  "run_id": "eval-dev-1793689638",
   "set": "dev",
   "expected_count": 100,
   "emitted_envelopes": 100,
@@ -19,13 +19,13 @@
     "invalid_contract_availabilities": []
   },
   "operations": {
-    "requests": 1608,
+    "requests": 1496,
     "request_budget": 1900,
-    "total_runtime_s": 384.63,
-    "p50_ms": 1233.0,
-    "p95_ms": 5099.0,
+    "total_runtime_s": 460.75,
+    "p50_ms": 623.0,
+    "p95_ms": 1815.0,
     "third_party_cost_usd": 0.0,
-    "source": "signalpost.run on eval/dev.jsonl (Oct 10, commit 8c16538); scored by eval.run --resume"
+    "source": "signalpost.run on eval/dev.jsonl (Nov 3, 2026, Kaggle CPU notebook, commit 598f1b1); scored by eval.run --resume"
   },
   "coverage": {
     "total_companies": 100,
@@ -42,16 +42,16 @@
       "rate": 1.0
     },
     "locations": {
-      "covered": 73,
-      "rate": 0.73
+      "covered": 74,
+      "rate": 0.74
     },
     "verified_website": {
-      "covered": 8,
-      "rate": 0.08
+      "covered": 5,
+      "rate": 0.05
     },
     "owned_profiles": {
-      "covered": 3,
-      "rate": 0.03
+      "covered": 2,
+      "rate": 0.02
     },
     "workforce_jobs": {
       "covered": 0,
@@ -65,8 +65,8 @@
       "covered": 0,
       "rate": 0.0
     },
-    "claims_total": 221,
-    "claims_with_complete_evidence": 221,
+    "claims_total": 217,
+    "claims_with_complete_evidence": 217,
     "evidence_completeness_rate": 1.0
   },
   "synthesis": {
@@ -80,13 +80,13 @@
   "ux": {
     "score": 8.0,
     "max": 8.0,
-    "viewer_path": "out/smoke-m10/eval/dev-viewer.html",
+    "viewer_path": "/kaggle/working/out/smoke/eval/viewer.html",
     "viewer_found": true
   },
   "wrong_company_count": 0,
   "proxy_score": {
-    "total_score": 46.45,
-    "measured_recall": 15.2,
+    "total_score": 46.11,
+    "measured_recall": 14.86,
     "audited_precision": 20.85,
     "baseline_synthesis": 7.2,
     "baseline_ux": 3.2,
@@ -94,10 +94,10 @@
     "qualification_bar": 65.0,
     "breakdown": {
       "recall_and_coverage": {
-        "score": 15.2,
+        "score": 14.86,
         "max": 50.0,
-        "foundation": 14.19,
-        "external_recall": 1.01
+        "foundation": 14.22,
+        "external_recall": 0.64
       },
       "precision_and_evidence": {
         "score": 20.85,
@@ -126,7 +126,7 @@
         "details": {
           "score": 8.0,
           "max": 8.0,
-          "viewer_path": "out/smoke-m10/eval/dev-viewer.html",
+          "viewer_path": "/kaggle/working/out/smoke/eval/viewer.html",
           "viewer_found": true
         }
       }

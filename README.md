@@ -6,23 +6,23 @@ Signalpost takes a 9-digit organisation number and builds a sourced company prof
 
 ---
 
-## Measured results (Oct 10, 2026, live network)
+## Measured results (Nov 3, 2026, Kaggle CPU notebook, commit 598f1b1)
 
 These are local measurements. The official recall score compares against the pooled findings of every entrant and Builderr's own crawlers, which we can't see, so **we don't claim an official score**.
 
 - **Builderr's own sample as a partial answer key:** 43 of Builderr's 100 published showcase profiles are in `eval/universe-1000.jsonl`.
-  - Company websites: we find **30 of the 42** Builderr found, with **0** wrong companies. Netsolution Viken timed out in this run (found in the same run's shard 7). One domain differs: for Studix we publish studix.no and Builderr studix.com; both are Studix's own site showing its organisation number.
-  - Site-linked social profiles: we find **25 of 36**. Most misses are LinkedIn pages Builderr marks "experimental".
-- **Verified websites across all 1,000 companies:** 108 (99 on Oct 7). Every new one was checked by hand on the company's own site.
+  - Company websites: we find **31 of the 42** Builderr found on the same domain, with **0** wrong companies. For Studix we publish studix.no and Builderr studix.com; both are Studix's own site showing its organisation number.
+  - Site-linked social profiles: we find **24 of 36**. Most misses are LinkedIn pages Builderr marks "experimental".
+- **Verified websites across all 1,000 companies:** 100 (108 on Oct 10 from a home connection). Most of the difference is the network: from a cloud IP some sites answer with Cloudflare challenges, a One.com proof-of-work wall or rate limits (HTTP 429), and those pass from a home connection. The rest is deliberate: we now follow robots.txt strictly (RFC 9309), no longer credit a parent group's site to a subsidiary, and can't prove one site that now shows its identity only after JavaScript runs.
 - **Development split (100 companies, `submission/smoke-100/`):**
-  - Verified websites: 8. Supermercado's is lost: its organisation number sits only on a deep legal page we no longer crawl.
-  - Companies with owned social profiles: 3.
+  - Verified websites: 5. Supermercado's organisation number sits only on a deep legal page we don't crawl, AIOTA's relaunched site no longer shows its organisation number or address, and Arkitektfirma Jon Vikøren's robots.txt disallows all crawlers.
+  - Companies with owned social profiles: 2.
   - Annual accounts and roles: 100 each.
   - Registered employee counts: 10.
-  - Jobs, news and reviews: 0.
+  - Customer reviews, jobs and news: 0. Eleven companies have a fagfolkguiden directory profile score; the viewer shows it as a directory score, not as a customer rating.
   - Most dev companies are small holding or property companies with no web presence.
-- **Runtime:** 385 s and 1,608 outbound requests for the 100 dev companies with 8 workers (p50 1.2 s, p95 5.1 s per request). No paid APIs, so third-party cost is $0.00.
-- **Request budget (Oct 10, 1,000 companies as ten 100-company shards, three at a time):** 1,505–1,816 outbound requests and 401–640 s per shard, against Builderr's limit of 2,000 requests and 45 min. Counts include retries and redirects. No registry rate-limit responses, and no shard hit the request or time budget.
+- **Runtime:** 461 s and 1,496 outbound requests for the 100 dev companies with 8 workers (p50 0.6 s, p95 1.8 s per request). No paid APIs, so third-party cost is $0.00.
+- **Request budget (1,000 companies in one invocation):** 14,762 outbound requests (budget 19,000) and 2,165 s (budget 25,800 s), with no module hitting the request or time budget. Builderr's limit is 2,000 requests and 45 min per 100 companies. Counts include retries and redirects.
 - **Envelopes:** exactly one terminal envelope per input company, including on deadline.
 
 ---
