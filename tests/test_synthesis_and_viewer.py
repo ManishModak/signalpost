@@ -92,10 +92,11 @@ def _make_sample_profile(full: bool = True) -> dict[str, Any]:
             "retrieved_at": "2026-10-03T10:00:00Z",
             "content_sha256": "f" * 64,
             "value": {
-                "hiring_active": True,
-                "job_count": 1,
-                "workforce_headcount": 5,
-                "notes": "1 active job vacancies detected",
+                "source": "json_ld_job_posting",
+                "career_url": "https://www.arkjv.no/karriere",
+                "has_openings": True,
+                "posting_count": 1,
+                "postings": [{"title": "Arkitekt"}],
             } if full else {},
         },
         "news": {
@@ -382,3 +383,38 @@ def test_revenue_trend_names_the_fall_from_last_year_before_the_longer_change() 
     ]
     text = build_claims_index(profile)["CLM-FIN-01"]["fact_summary"]
     assert "revenue down 72% from 2024 (9.07 MNOK); up 58% since 2023 (1.61 MNOK)" in text
+
+
+def test_resigned_board_members_are_not_counted() -> None:
+    profile = _role_profile([
+        {"role_code": "LEDE", "role": "Styrets leder", "name": "Ola Nordmann"},
+        {"role_code": "MEDL", "role": "Styremedlem", "name": "Per Hansen"},
+        {"role_code": "MEDL", "role": "Styremedlem", "name": "Kari Fratrådt", "inactive": True},
+    ])
+    assert "1 other board member(s)" in build_claims_index(profile)["CLM-ROL-01"]["fact_summary"]
+
+
+def test_news_claim_reads_the_articles_the_news_module_writes() -> None:
+    profile = _make_sample_profile(full=True)
+    profile["evidence"]["news"] = {
+        "status": "available", "source_url": "https://www.arkjv.no/aktuelt/ny-skole", "retrieved_at": "2026-10-03T10:00:00Z",
+        "value": {"source": "json_ld_articles", "article_count": 2, "articles": [{"headline": "Vi tegner ny skole i Sogndal"}, {"headline": "Eldre"}]},
+    }
+    text = build_claims_index(profile)["CLM-NWS-01"]["fact_summary"]
+    assert text == "Published 2 recent news article(s) on its website, including: 'Vi tegner ny skole i Sogndal'."
+
+
+def test_a_headcount_on_the_website_is_not_called_a_careers_page() -> None:
+    profile = _make_sample_profile(full=True)
+    profile["evidence"]["jobs"]["value"] = {
+        "source": "verified_site_workforce_statement", "career_url": "https://www.arkjv.no/om-oss/",
+        "statement": "10 ansatte", "workforce_count": 10,
+    }
+    text = build_claims_index(profile)["CLM-JOB-01"]["fact_summary"]
+    assert text == 'Its website states "10 ansatte" (https://www.arkjv.no/om-oss/); no open job postings found.'
+    assert "career" not in text.lower()
+
+
+def test_job_postings_are_counted_from_the_jobs_module_fields() -> None:
+    text = build_claims_index(_make_sample_profile(full=True))["CLM-JOB-01"]["fact_summary"]
+    assert text == "1 open job posting(s) published on its website (https://www.arkjv.no/karriere)."

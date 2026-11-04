@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from scripts.export_site_data import company_record, write_sql  # noqa: E402
+from scripts.export_site_data import company_record, write_csv, write_sql  # noqa: E402
 from test_synthesis_and_viewer import _make_sample_profile  # noqa: E402
 
 
@@ -60,3 +61,21 @@ def test_sql_escapes_quotes_and_keeps_the_record_as_json(tmp_path) -> None:
     assert "'O''Brien AS'" in sql
     payload = sql.split(", '", 5)[-1].rsplit("'::jsonb", 1)[0].replace("''", "'")
     assert json.loads(payload)["org"] == "985589003"
+
+
+def test_accounts_filed_in_another_currency_keep_that_currency() -> None:
+    profile = _make_sample_profile(full=True)
+    record0 = profile["evidence"]["financials"]["value"]["records"][0]
+    record0.update(revenue=60_780_000.0, currency="USD")
+    latest = company_record({"profile": profile})["latest"]
+    assert latest["currency"] == "USD" and latest["revenue_short"] == "60.78 MUSD"
+
+
+def test_upsert_refreshes_the_search_columns_and_csv_has_the_same_rows(tmp_path) -> None:
+    record = _record()
+    write_sql([record], tmp_path / "c.sql")
+    assert "search_key = excluded.search_key" in (tmp_path / "c.sql").read_text()
+    assert "latest_revenue = excluded.latest_revenue" in (tmp_path / "c.sql").read_text()
+    write_csv([record], tmp_path / "c.csv")
+    rows = list(csv.DictReader((tmp_path / "c.csv").open(encoding="utf-8")))
+    assert rows[0]["org"] == "985589003" and json.loads(rows[0]["record"])["name"] == record["name"]
