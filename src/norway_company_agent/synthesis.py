@@ -207,6 +207,7 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 return " ".join(str(v) for v in n.values() if v).strip() or None
             return None
 
+        role_list = [r for r in role_list if not r.get("inactive")]  # resigned roles are history, not the board
         ceo = None
         chair = None
         for r in role_list:
@@ -306,21 +307,24 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
     jobs_val = jobs_rec.get("value") or {}
     jobs_status = jobs_rec.get("status", "not_found")
     if jobs_status == "available" and jobs_val:
-        hiring = jobs_val.get("hiring_active", False)
-        job_count = jobs_val.get("job_count", 0)
-        headcount = jobs_val.get("workforce_headcount")
-        career_url = jobs_val.get("career_url")
-
-        workforce_parts = []
-        if headcount is not None:
-            workforce_parts.append(f"Workforce size: {headcount} employees")
-        if hiring and job_count > 0:
-            workforce_parts.append(f"Active recruitment: {job_count} open vacancy posting(s)")
-        elif career_url:
-            workforce_parts.append(f"Dedicated careers portal maintained at {career_url}")
+        # Fields as jobs.py writes them: postings/posting_count (careers evidence) or
+        # workforce_count + statement (a headcount, not a careers page).
+        source = jobs_val.get("source")
+        page = jobs_val.get("career_url")
+        postings = jobs_val.get("postings") or []
+        workforce = jobs_val.get("workforce_count")
+        if jobs_val.get("has_openings") and source == "verified_careers_page":
+            fact_summary = f"Its careers page lists open positions ({page})."
+        elif jobs_val.get("has_openings"):
+            count = jobs_val.get("posting_count") or len(postings)
+            fact_summary = f"{count} open job posting(s) published on its website ({page})."
+        elif source == "verified_site_workforce_statement" and workforce is not None:
+            statement = jobs_val.get("statement") or f"{workforce} ansatte"
+            fact_summary = f'Its website states "{statement}" ({page}); no open job postings found.'
+        elif workforce is not None:
+            fact_summary = f"{workforce} registered employees in the Brønnøysund register; no open job postings found."
         else:
-            workforce_parts.append("No active recruitment vacancies posted")
-        fact_summary = f"Workforce status ({'; '.join(workforce_parts)})."
+            fact_summary = "No open job postings found."
     else:
         fact_summary = f"No active recruitment postings or workforce disclosures found (status: not_found)."
 
@@ -339,11 +343,12 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
     news_rec = evidence.get("news") or {}
     news_val = news_rec.get("value") or {}
     news_status = news_rec.get("status", "not_found")
-    if news_status == "available" and news_val and news_val.get("recent_news_found"):
-        art_count = news_val.get("articles_count", 0)
-        articles = news_val.get("articles") or []
-        first_title = articles[0].get("title") if articles else "Company update"
-        fact_summary = f"Published {art_count} recent corporate news/press article(s); latest: '{first_title[:80]}'."
+    articles = news_val.get("articles") or []
+    if news_status == "available" and articles:
+        # news.py writes article_count and articles[] with a headline (JSON-LD) or a title (news page).
+        art_count = news_val.get("article_count") or len(articles)
+        first_title = str(articles[0].get("headline") or articles[0].get("title") or "Company update")
+        fact_summary = f"Published {art_count} recent news article(s) on its website, including: '{_clip(first_title, 80)}'."
     else:
         fact_summary = f"No recent corporate news or press articles detected (status: not_found)."
 

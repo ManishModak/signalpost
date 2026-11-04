@@ -3,8 +3,9 @@
 Usage:
     uv run python scripts/export_site_data.py ENVELOPES.jsonl OUT_DIR
 
-Writes OUT_DIR/companies.json (one object per company) and OUT_DIR/companies.sql (a `companies`
-table with JSONB columns, readable by anyone, plus one INSERT per company). Summaries are rebuilt
+Writes OUT_DIR/companies.json (one object per company), OUT_DIR/companies.sql (a `companies`
+table with a JSONB record, readable by anyone, plus one upsert per company) and OUT_DIR/companies.csv
+(the same rows, for the Supabase dashboard's CSV import). Summaries are rebuilt
 from each envelope's stored evidence with the current synthesis code, so the export needs no network.
 Every value is precomputed for display: the site formats nothing and never fills a gap. A check that
 found nothing says where we looked and carries no source link.
@@ -12,6 +13,7 @@ found nothing says where we looked and carries no source link.
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 import sys
@@ -63,20 +65,20 @@ def fold(text: str) -> str:
     return " ".join(text.split())
 
 
-def nok_short(value: float | None) -> str | None:
-    """Same compact format as the summary text: 2.54 MNOK, 83k NOK, −950 NOK. None stays None."""
+def money_short(value: float | None, currency: str = "NOK") -> str | None:
+    """Same compact format as the summary text: 2.54 MNOK, 83k NOK, 60.78 MUSD. None stays None."""
     if value is None:
         return None
     sign = "−" if value < 0 else ""
     value = abs(value)
     if value >= 1_000_000:
-        return f"{sign}{value / 1_000_000:,.2f} MNOK"
+        return f"{sign}{value / 1_000_000:,.2f} M{currency}"
     if value >= 1_000:
-        return f"{sign}{value / 1_000:,.0f}k NOK"
-    return f"{sign}{value:,.0f} NOK"
+        return f"{sign}{value / 1_000:,.0f}k {currency}"
+    return f"{sign}{value:,.0f} {currency}"
 
 
-def nok_exact(value: float | None) -> str | None:
+def exact(value: float | None) -> str | None:
     """Exact Norwegian-style amount for tables: 2 544 829 (thin spaces as thousands separators)."""
     if value is None:
         return None
@@ -123,7 +125,7 @@ def _source(family: str, claim: dict[str, Any], org: str, website: str | None) -
     if host == "data.brreg.no" and found:
         register = "Register of Company Accounts" if "regnskap" in url else "Central Coordinating Register for Legal Entities"
         return {"publisher": f"Brønnøysund Register Centre, {register}", "verify_url": brreg_page, "raw_url": url, "looked_at": None}
-    if family == "ratings_reviews":
+    if family == "ratings_reviews" and not (found and host and host == site_host):  # embedded site ratings fall through
         return {"publisher": "Fagfolkguiden.no (business directory)", "verify_url": url if found else None, "raw_url": None,
                 "looked_at": None if found else "Searched the Fagfolkguiden.no business directory for this organisation number."}
     if found and host:
@@ -145,7 +147,7 @@ def _recorded(family: str, profile: dict[str, Any], view: dict[str, Any]) -> lis
         pairs = [["Name", view["name"]], ["Organisation number", view["org_display"]], ["Legal form", live.get("legal_form")],
                  ["Founded", live.get("founded")], ["Business address", ", ".join(filter(None, [" ".join(address.get("adresse") or []), address.get("postnummer"), address.get("poststed")]))],
                  ["Municipality", (address.get("kommune") or "").title() or None], ["Industry (NACE)", view["industry"] and f"{view['industry']} ({view['nace']})"],
-                 ["Registered activity", live.get("activity")]]
+                 ["Registered activity", live.get("activity")], ["Registered employees", view["employees"]]]
     elif family == "financials":
         pairs = [[f"{a['year']} {label}", a[key]] for a in view["accounts"] for label, key in (("revenue", "revenue_exact"), ("operating result", "operating_result_exact"), ("equity", "equity_exact"))]
     elif family == "roles":
@@ -176,11 +178,12 @@ def company_record(envelope: dict[str, Any]) -> dict[str, Any]:
 
     accounts = []
     for record in (value("financials").get("records") or [])[:3]:
-        row = {"year": _year(record)}
+        currency = record.get("currency") or "NOK"  # a few companies file in USD or EUR
+        row = {"year": _year(record), "currency": currency}
         for key in ("revenue", "operating_result", "annual_result", "equity"):
             row[key] = record.get(key)
-            row[f"{key}_short"] = nok_short(record.get(key))
-            row[f"{key}_exact"] = nok_exact(record.get(key))
+            row[f"{key}_short"] = money_short(record.get(key), currency)
+            row[f"{key}_exact"] = exact(record.get(key))
         accounts.append(row)
 
     roles = []
@@ -267,6 +270,21 @@ def _sql_text(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _columns(r: dict[str, Any]) -> dict[str, Any]:
+    """The table's columns for one record: search fields beside the full JSONB record."""
+    return {"org": r["org"], "name": r["name"], "search_key": r["search_key"], "municipality": r["municipality"],
+            "latest_revenue": (r["latest"] or {}).get("revenue"), "record": json.dumps(r, ensure_ascii=False)}
+
+
+def write_csv(records: list[dict[str, Any]], path: Path) -> None:
+    """Rows for the Supabase dashboard's CSV import; an empty cell is NULL."""
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["org", "name", "search_key", "municipality", "latest_revenue", "record"])
+        writer.writeheader()
+        for r in records:
+            writer.writerow({k: "" if v is None else v for k, v in _columns(r).items()})
+
+
 def write_sql(records: list[dict[str, Any]], path: Path) -> None:
     """A read-only-for-everyone `companies` table: org primary key, search columns, full record as JSONB."""
     lines = [
@@ -283,12 +301,13 @@ def write_sql(records: list[dict[str, Any]], path: Path) -> None:
         "create policy \"companies are public\" on public.companies for select using (true);",
     ]
     for r in records:
-        revenue = (r["latest"] or {}).get("revenue")
+        c = _columns(r)
         lines.append(
             "insert into public.companies (org, name, search_key, municipality, latest_revenue, record) values ("
-            f"{_sql_text(r['org'])}, {_sql_text(r['name'])}, {_sql_text(r['search_key'])}, "
-            f"{_sql_text(r['municipality']) if r['municipality'] else 'null'}, {revenue if revenue is not None else 'null'}, "
-            f"{_sql_text(json.dumps(r, ensure_ascii=False))}::jsonb) on conflict (org) do update set record = excluded.record;"
+            f"{_sql_text(c['org'])}, {_sql_text(c['name'])}, {_sql_text(c['search_key'])}, "
+            f"{_sql_text(c['municipality']) if c['municipality'] else 'null'}, {c['latest_revenue'] if c['latest_revenue'] is not None else 'null'}, "
+            f"{_sql_text(c['record'])}::jsonb) on conflict (org) do update set name = excluded.name, search_key = excluded.search_key, "
+            "municipality = excluded.municipality, latest_revenue = excluded.latest_revenue, record = excluded.record;"
         )
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -303,7 +322,8 @@ def main(argv: list[str]) -> int:
     records.sort(key=lambda r: r["name"])
     (out_dir / "companies.json").write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
     write_sql(records, out_dir / "companies.sql")
-    print(f"{len(records)} companies -> {out_dir}/companies.json, companies.sql")
+    write_csv(records, out_dir / "companies.csv")
+    print(f"{len(records)} companies -> {out_dir}/companies.json, companies.sql, companies.csv")
     return 0
 
 
