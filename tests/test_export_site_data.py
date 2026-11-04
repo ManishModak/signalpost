@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from scripts.export_site_data import company_record, write_csv, write_sql  # noqa: E402
+from scripts.export_site_data import company_record, money_short, tidy, write_csv, write_sql  # noqa: E402
 from test_synthesis_and_viewer import _make_sample_profile  # noqa: E402
 
 
@@ -79,3 +79,49 @@ def test_upsert_refreshes_the_search_columns_and_csv_has_the_same_rows(tmp_path)
     write_csv([record], tmp_path / "c.csv")
     rows = list(csv.DictReader((tmp_path / "c.csv").open(encoding="utf-8")))
     assert rows[0]["org"] == "985589003" and json.loads(rows[0]["record"])["name"] == record["name"]
+
+
+def test_summary_is_one_cited_sentence_per_found_claim() -> None:
+    record = _record()
+    sentences = [s for line in record["summary"] for s in line["sentences"]]
+    claims = {c["id"]: c for c in record["claims"]}
+    assert [s["label"] for s in sentences] == ["Registry", "Website", "Accounts", "Roles", "Workforce & hiring"]
+    assert all(claims[s["claim_id"]]["status"] == "available" and claims[s["claim_id"]]["text"] == s["text"] for s in sentences)
+    assert claims["CLM-ROL-01"]["text"] == "Jon Vikøren is CEO and board chair."
+    assert claims["CLM-WEB-01"]["text"] == "Verified website: arkjv.no, with LinkedIn linked from it."
+
+
+def test_agent_sentences_read_as_prose() -> None:
+    text = "founded 2008-06-11; 1 other board member(s), 14 review(s), revenue 9,470.76 MNOK, equity −1.2 MNOK (-353% of assets) (https://x.no/a)"
+    assert tidy(text) == "founded 11 Jun 2008; 1 other board member, 14 reviews, revenue 9.47 BNOK, equity −1.2 MNOK."
+    assert money_short(9_470_760_000) == "9.47 BNOK"
+
+
+def test_website_checks_without_a_verified_website_are_not_checked_rather_than_not_found() -> None:
+    claims = {c["family"]: c for c in _record(full=False)["claims"]}
+    for family in ("workforce_jobs", "news_activity"):
+        assert claims[family]["status"] == "not_checked" and claims[family]["text"] == "Not checked: no verified website."
+        assert claims[family]["looked_at"].startswith("No verified website")
+    assert claims["verified_website"]["status"] == "not_found"
+
+
+def test_found_news_and_hiring_record_what_was_read() -> None:
+    profile = _make_sample_profile(full=True)
+    profile["evidence"]["news"].update(status="available", source_url="https://www.arkjv.no/nyheter",
+                                       value={"article_count": 1, "articles": [{"headline": "Ny barnehage i Sogndal"}]})
+    claims = {c["family"]: c for c in company_record({"profile": profile})["claims"]}
+    assert claims["news_activity"]["text"] == "1 news article on its website: “Ny barnehage i Sogndal”."
+    assert ["Headline", "Ny barnehage i Sogndal"] in claims["news_activity"]["recorded"]
+    assert claims["workforce_jobs"]["text"] == "1 open job posting on its website."
+    assert ["Posting", "Arkitekt"] in claims["workforce_jobs"]["recorded"]
+
+
+def test_a_careers_page_is_not_counted_as_postings_and_the_chair_is_not_another_member() -> None:
+    profile = _make_sample_profile(full=True)
+    profile["evidence"]["jobs"]["value"].update(source="verified_careers_page", postings=[{"title": "Karriere"}], posting_count=None)
+    profile["evidence"]["roles"]["value"]["roles"] += [{"role_code": "MEDL", "role": "Styremedlem", "name": "Jon Vikøren"},
+                                                       {"role_code": "MEDL", "role": "Styremedlem", "name": "Kari Nordmann"}]
+    claims = {c["family"]: c for c in company_record({"profile": profile})["claims"]}
+    assert claims["workforce_jobs"]["text"] == "Its careers page lists open positions."
+    assert ["Open positions", "Listed on its careers page"] in claims["workforce_jobs"]["recorded"]
+    assert claims["roles"]["text"] == "Jon Vikøren is CEO and board chair. 1 other board member."
