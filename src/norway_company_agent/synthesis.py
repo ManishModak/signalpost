@@ -19,6 +19,15 @@ def _money(value: float, currency: str) -> str:
     return f"{value:,.0f} {currency}"
 
 
+def _clip(text: str, limit: int) -> str:
+    """Shorten text to at most `limit` characters at a word boundary, marking the cut with an ellipsis."""
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-–—")
+    return f"{cut}…"
+
+
 def _period_year(record: dict[str, Any]) -> str:
     period = record.get("period")
     if isinstance(period, dict):
@@ -27,17 +36,28 @@ def _period_year(record: dict[str, Any]) -> str:
 
 
 def _revenue_trend(records: list[dict[str, Any]], currency: str) -> str | None:
-    """Describe revenue change from the oldest to the latest filed year (records are newest-first)."""
+    """Describe revenue change against the previous filed year and, with three or more years, the first year.
+
+    Records are newest-first. Naming the year-on-year change first keeps a multi-year comparison
+    from hiding a recent fall (e.g. up since 2023 but down sharply from 2024).
+    """
     points = [(_period_year(r), r.get("revenue")) for r in records if r.get("revenue") is not None and _period_year(r)]
     if len(points) < 2:
         return None
-    (latest_year, latest), (first_year, first) = points[0], points[-1]
-    if latest_year == first_year or not first:
-        return None
-    change = (latest - first) / abs(first)
-    direction = "up" if change > 0.02 else "down" if change < -0.02 else "flat"
-    amount = f" {abs(change):.0%}" if direction != "flat" else ""
-    return f"Revenue {direction}{amount} since {first_year} ({_money(first, currency)} to {_money(latest, currency)})"
+
+    def change(base_year: str, base: float, label: str) -> str | None:
+        if base_year == points[0][0] or not base:
+            return None
+        ratio = (points[0][1] - base) / abs(base)
+        direction = "up" if ratio > 0.02 else "down" if ratio < -0.02 else "flat"
+        amount = f" {abs(ratio):.0%}" if direction != "flat" else ""
+        return f"{direction}{amount} {label} {base_year} ({_money(base, currency)})"
+
+    parts = [change(points[1][0], points[1][1], "from")]
+    if len(points) >= 3:
+        parts.append(change(points[-1][0], points[-1][1], "since"))
+    parts = [part for part in parts if part]
+    return f"Revenue {'; '.join(parts)}" if parts else None
 
 
 def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -198,10 +218,14 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
             if not chair and ("styrets" in r_desc or r_code == "LEDE"):
                 chair = n
 
+        # Board members only (code MEDL): the accountant, auditor and contact roles are not board seats.
         members = []
         for r in role_list:
+            r_desc = str(r.get("role") or r.get("type_description") or "").lower()
+            r_code = str(r.get("role_code") or r.get("type") or "").upper()
             n = _get_name(r)
-            if n and n != ceo and n != chair and n not in members:
+            is_board = r_code == "MEDL" or "styremedlem" in r_desc
+            if is_board and n and n != ceo and n != chair and n not in members:
                 members.append(n)
 
         leadership_parts = []
@@ -262,7 +286,7 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
         socials = web_val.get("social_links") or []
         social_platforms = [s.get("platform") for s in socials if s.get("platform")]
         social_str = f" with verified owned profiles ({', '.join(social_platforms)})" if social_platforms else ""
-        fact_summary = f"Its website {final_url} says: \"{desc[:160].strip()}\"{social_str}."
+        fact_summary = f"Its website {final_url} says: \"{_clip(desc, 160)}\"{social_str}."
     else:
         fact_summary = f"No verified corporate website established for entity (status: not_found)."
 
@@ -338,18 +362,16 @@ def build_claims_index(profile: dict[str, Any]) -> dict[str, dict[str, Any]]:
     rev_rec = evidence.get("reviews") or {}
     rev_val = rev_rec.get("value") or {}
     rev_status = rev_rec.get("status", "not_found")
-    if rev_status == "available" and rev_val and rev_val.get("reviews_found"):
-        rating = rev_val.get("aggregate_rating")
+    rating = rev_val.get("rating")
+    score = rev_val.get("score")
+    if rev_status == "available" and rating is not None:
         count = rev_val.get("review_count")
-        quality = rev_val.get("quality_score")
-        rating_parts = []
-        if rating is not None:
-            rating_parts.append(f"Aggregate rating: {rating}/5.0 ({count or 0} reviews)")
-        if quality:
-            rating_parts.append(f"Directory quality score: {quality}")
-        fact_summary = f"Customer reviews verified ({'; '.join(rating_parts)})."
+        fact_summary = f"Customer rating {rating}/{rev_val.get('scale') or 5} from {count or 0} review(s)."
+    elif rev_status == "available" and score is not None:
+        # A directory's own profile score, not a customer rating; say so in the claim itself.
+        fact_summary = f"Directory profile score {score}/{rev_val.get('scale') or 100} (the directory's own score, not a customer rating); no customer reviews observed."
     else:
-        fact_summary = f"No public customer reviews or directory rating observed (status: not_found)."
+        fact_summary = f"No public customer reviews or directory rating observed (status: {rev_status})."
 
     claims["CLM-REV-01"] = {
         "claim_id": "CLM-REV-01",

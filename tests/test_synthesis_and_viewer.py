@@ -111,10 +111,9 @@ def _make_sample_profile(full: bool = True) -> dict[str, Any]:
             "retrieved_at": "2026-10-03T10:00:00Z",
             "content_sha256": "g" * 64,
             "value": {
-                "reviews_found": True,
-                "aggregate_rating": 4.8,
+                "rating": 4.8,
                 "review_count": 6,
-                "quality_score": "Totalscore 95 / 100",
+                "scale": 5,
             } if full else {},
         },
     }
@@ -332,3 +331,54 @@ def test_viewer_keeps_customer_ratings_apart_from_directory_scores() -> None:
     assert (rated["rating"], rated["count"], rated["scale"]) == (4.8, 23, 5)
     scored = view({"source": "fagfolkguiden_profile_score", "score": 80, "scale": 100})
     assert scored["rating"] is None and scored["score"] == 80
+
+
+def _role_profile(roles: list[dict[str, Any]]) -> dict[str, Any]:
+    profile = _make_sample_profile(full=True)
+    profile["evidence"]["roles"]["value"] = {"roles": roles}
+    return profile
+
+
+def test_leadership_counts_board_members_only_not_the_accountant() -> None:
+    profile = _role_profile([
+        {"role_code": "DAGL", "role": "Daglig leder", "name": "Kari Nordmann"},
+        {"role_code": "LEDE", "role": "Styrets leder", "name": "Ola Nordmann"},
+        {"role_code": "MEDL", "role": "Styremedlem", "name": "Per Hansen"},
+        {"role_code": "REGN", "role": "Regnskapsfører", "name": ["BAUTA REGNSKAP AS"]},
+    ])
+    text = build_claims_index(profile)["CLM-ROL-01"]["fact_summary"]
+    assert "1 other board member(s)" in text
+
+
+def test_directory_score_without_a_rating_is_stated_not_reported_as_missing() -> None:
+    profile = _make_sample_profile(full=True)
+    profile["evidence"]["reviews"]["value"] = {"source": "fagfolkguiden_profile_score", "score": 24, "scale": 100}
+    claim = build_claims_index(profile)["CLM-REV-01"]
+    assert claim["status"] == "available"
+    assert claim["fact_summary"].startswith("Directory profile score 24/100")
+    assert "not a customer rating" in claim["fact_summary"]
+
+
+def test_customer_rating_claim_reads_the_reviews_module_fields() -> None:
+    claim = build_claims_index(_make_sample_profile(full=True))["CLM-REV-01"]
+    assert claim["fact_summary"] == "Customer rating 4.8/5 from 6 review(s)."
+
+
+def test_website_quote_is_cut_at_a_word_boundary() -> None:
+    profile = _make_sample_profile(full=True)
+    profile["evidence"]["website"]["value"]["description"] = "Rask og trygg oppfølging " * 12
+    text = build_claims_index(profile)["CLM-WEB-01"]["fact_summary"]
+    quote = text.split('says: "', 1)[1].split('"', 1)[0]
+    assert quote.endswith("…") and len(quote) <= 161
+    assert set(quote[:-1].split()) <= {"Rask", "og", "trygg", "oppfølging"}
+
+
+def test_revenue_trend_names_the_fall_from_last_year_before_the_longer_change() -> None:
+    profile = _make_sample_profile(full=True)
+    profile["evidence"]["financials"]["value"]["records"] = [
+        {"period": {"tilDato": "2025-12-31"}, "revenue": 2_544_829.0},
+        {"period": {"tilDato": "2024-12-31"}, "revenue": 9_067_988.0},
+        {"period": {"tilDato": "2023-12-31"}, "revenue": 1_607_005.0},
+    ]
+    text = build_claims_index(profile)["CLM-FIN-01"]["fact_summary"]
+    assert "revenue down 72% from 2024 (9.07 MNOK); up 58% since 2023 (1.61 MNOK)" in text
